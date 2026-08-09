@@ -1,0 +1,53 @@
+name: validate
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  application:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.x'
+          cache-dependency-path: backend/go.mod
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Native build dependencies
+        run: sudo apt-get update && sudo apt-get install -y libsqlite3-dev
+      - name: Backend validation
+        working-directory: backend
+        run: |
+          test -z "$(gofmt -l cmd internal)"
+          CGO_ENABLED=1 go test ./...
+          CGO_ENABLED=1 go vet ./...
+          go install golang.org/x/vuln/cmd/govulncheck@latest
+          govulncheck ./...
+      - name: Frontend validation
+        working-directory: frontend
+        run: |
+          if [ -f package-lock.json ]; then npm ci --no-audit --no-fund; else npm install --no-audit --no-fund; fi
+          npm audit --audit-level=high
+          npm run check
+          npm run build
+      - name: Container build
+        run: |
+          docker build \
+            --build-arg VERSION=ci \
+            --build-arg COMMIT=${{ github.sha }} \
+            --build-arg BUILD_DATE=$(date -u +%Y-%m-%dT%H:%M:%SZ) \
+            -t microgarden:ci .
+      - name: Container vulnerability scan
+        uses: aquasecurity/trivy-action@0.35.0
+        with:
+          image-ref: microgarden:ci
+          format: table
+          exit-code: '1'
+          ignore-unfixed: true
+          severity: HIGH,CRITICAL

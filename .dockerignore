@@ -1,0 +1,10 @@
+.git
+.github
+.env
+*.zip
+*.log
+backend/bin
+frontend/node_modules
+frontend/dist
+data
+secrets/

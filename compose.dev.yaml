@@ -1,0 +1,16 @@
+services:
+  app:
+    build:
+      context: .
+      args:
+        VERSION: dev
+        COMMIT: local
+    image: microgarden:dev
+    pull_policy: never
+    ports:
+      - "127.0.0.1:8080:8080"
+  agent:
+    image: microgarden:dev
+    pull_policy: never
+    depends_on:
+      - app
