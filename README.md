@@ -1,6 +1,6 @@
-# Microgarden
+# microgarden
 
-Microgarden is a small, single-owner application hosting control plane. It manages static web applications and OCI/Docker container applications, gives each application one or more public hostnames, and keeps the privileged Docker runtime boundary in a separate Go agent.
+microgarden is a small, single-owner application hosting control plane. It manages static web applications and OCI/Docker container applications, gives each application one or more public hostnames, and keeps the privileged Docker runtime boundary in a separate Go agent.
 
 Version 1.0 is the reliability baseline: stateful deployments are snapshotted before replacement, candidates are health-gated, failed stateful candidates restore their pre-deploy data before the previous runtime is restarted, deployment history is retained, environment files can be imported/exported, application storage is visible, cleanup is conservative, and applications can be cloned without sharing persistent data.
 
@@ -15,7 +15,7 @@ Version 1.0 is the reliability baseline: stateful deployments are snapshotted be
                 |                              |
        apps.survanity.com              app.example.com
                 |                              |
-         Microgarden app               hosted runtime
+         microgarden app               hosted runtime
         (no Docker socket)                    ^
                 |                             |
                 | Unix socket                 |
@@ -30,12 +30,12 @@ Version 1.0 is the reliability baseline: stateful deployments are snapshotted be
 The management hostname and hosted application hostnames are independent. A typical installation can use:
 
 ```text
-apps.survanity.com       Microgarden management
+apps.survanity.com       microgarden management
 project.neworigami.com   hosted application
 other.example.net        another hosted application
 ```
 
-Microgarden does not require hosted applications to live beneath its own hostname.
+microgarden does not require hosted applications to live beneath its own hostname.
 
 ## Public management root
 
@@ -61,7 +61,7 @@ For arbitrary public HTTPS wildcard names, DNS must point `*.apps.survanity.com`
 
 ## Runtime contract
 
-Microgarden supports two runtime types.
+microgarden supports two runtime types.
 
 ### Static
 
@@ -90,7 +90,7 @@ Prefer immutable digests when available:
 ghcr.io/your-account/project@sha256:...
 ```
 
-Hosted containers are expected to listen on HTTP port `8080`. Microgarden does not publish per-application host ports; Caddy reaches the container over its application-specific Docker network.
+Hosted containers are expected to listen on HTTP port `8080`. microgarden does not publish per-application host ports; Caddy reaches the container over its application-specific Docker network.
 
 Default runtime constraints are:
 
@@ -108,7 +108,7 @@ no host network/PID/IPC namespace
 
 ## Persistent application data
 
-Every container application has a configurable persistent path. `/data` is the recommended convention for new Microgarden-native applications.
+Every container application has a configurable persistent path. `/data` is the recommended convention for new microgarden-native applications.
 
 ```text
 host:
@@ -133,7 +133,7 @@ applications/app_B/data -> container B /app/data
 
 Two instances of the same image can therefore both use `/app/data` without sharing data.
 
-Microgarden inspects image-declared Docker `VOLUME` paths. If an image declares `/app/data` while Microgarden is configured for `/data`, deployment is refused rather than allowing Docker to silently create an unmanaged anonymous state volume. The configured Microgarden persistent path must cover every stateful image volume that would otherwise become anonymous.
+microgarden inspects image-declared Docker `VOLUME` paths. If an image declares `/app/data` while microgarden is configured for `/data`, deployment is refused rather than allowing Docker to silently create an unmanaged anonymous state volume. The configured microgarden persistent path must cover every stateful image volume that would otherwise become anonymous.
 
 ## Health-gated deployments
 
@@ -146,7 +146,7 @@ health timeout    30 seconds by default
 
 The create-application UI starts with `/` as a convenient default, but applications migrated from v0.4.1 keep health gating disabled until you explicitly set a path. This avoids forcing a replacement or breaking an existing application whose root does not return a successful status. Leave the health path blank to disable application health gating.
 
-Microgarden retries the health endpoint until the configured timeout expires. HTTP 2xx and 3xx responses are accepted.
+microgarden retries the health endpoint until the configured timeout expires. HTTP 2xx and 3xx responses are accepted.
 
 ### Static replacement
 
@@ -184,7 +184,7 @@ retire old container
 
 This intentionally permits a short maintenance window during the health gate instead of running two writers against the same persistent data.
 
-If a candidate starts, mutates persistent data, and then fails its health gate, Microgarden:
+If a candidate starts, mutates persistent data, and then fails its health gate, microgarden:
 
 ```text
 stops/removes failed candidate
@@ -196,7 +196,7 @@ restarts previous stateful runtime
 
 The failed desired release/configuration is then paused rather than retried every reconciliation interval. Stop/start the application, or change its release/configuration, to explicitly retry it.
 
-Snapshots only protect Microgarden-managed local persistent data. They cannot undo external side effects performed by a failed candidate against remote APIs/databases.
+Snapshots only protect microgarden-managed local persistent data. They cannot undo external side effects performed by a failed candidate against remote APIs/databases.
 
 ## Snapshots and rollback
 
@@ -232,7 +232,7 @@ Release/data rollback does not recreate an old environment-variable configuratio
 
 ## Deployment history
 
-Microgarden stores runtime events in SQLite. Records include, when relevant:
+microgarden stores runtime events in SQLite. Records include, when relevant:
 
 ```text
 action/result
@@ -279,7 +279,7 @@ Compose mounts it only into the control plane. It is intentionally not included 
 
 Changing environment/secrets changes the application's configuration hash and causes a replacement deployment. Persistent application data continues to use the same managed host directory.
 
-`MICROGARDEN_*` environment names are reserved. Microgarden injects runtime identity values such as application/release/domain metadata itself.
+`MICROGARDEN_*` environment names are reserved. microgarden injects runtime identity values such as application/release/domain metadata itself.
 
 ## `.env` import and export
 
@@ -292,13 +292,13 @@ NAME="quoted value"
 NAME='literal value'
 ```
 
-Imports are literal. Microgarden does not run a shell, evaluate commands, or expand `${OTHER_VARIABLE}` references.
+Imports are literal. microgarden does not run a shell, evaluate commands, or expand `${OTHER_VARIABLE}` references.
 
 Names that look like secrets (`*_SECRET`, `*_PASSWORD`, `*_TOKEN`, `*_API_KEY`, etc.) default to encrypted secret entries unless an existing configuration entry already establishes its kind.
 
 Export produces a normal `.env` containing ordinary variables. Secret values are never exported; they appear only as comments/placeholders.
 
-Microgarden does not write nested `.env` files into hosted images. Applications should consume process environment variables (or `*_FILE` values for secret files). This avoids ambiguous precedence between baked image files, nested development `.env` files, Dockerfile `ENV`, and runtime configuration.
+microgarden does not write nested `.env` files into hosted images. Applications should consume process environment variables (or `*_FILE` values for secret files). This avoids ambiguous precedence between baked image files, nested development `.env` files, Dockerfile `ENV`, and runtime configuration.
 
 ## Private GHCR images
 
@@ -318,7 +318,7 @@ printf '%s' "$CR_PAT" > ./secrets/ghcr_token
 chmod 600 ./secrets/ghcr_token
 ```
 
-The release still stores only the image reference/digest. The GHCR token is not stored in Microgarden SQLite, Docker labels, hosted application environments, or release metadata.
+The release still stores only the image reference/digest. The GHCR token is not stored in microgarden SQLite, Docker labels, hosted application environments, or release metadata.
 
 ## Cloning applications
 
@@ -342,14 +342,14 @@ This is safe for running multiple independent instances of the same image.
 
 Cleanup runs periodically and can also be triggered from the Applications index.
 
-It is deliberately conservative. Microgarden removes only resources it can positively identify as its own:
+It is deliberately conservative. microgarden removes only resources it can positively identify as its own:
 
-- stale Microgarden candidate/previous/probe containers;
+- stale microgarden candidate/previous/probe containers;
 - managed application containers/networks for applications no longer present;
 - old snapshots beyond retention;
-- images that the Microgarden agent itself pulled and that are no longer referenced by any release.
+- images that the microgarden agent itself pulled and that are no longer referenced by any release.
 
-Microgarden does **not** blindly prune Docker volumes or unrelated images/networks. In particular, anonymous volumes created outside Microgarden's managed persistence model are not automatically deleted.
+microgarden does **not** blindly prune Docker volumes or unrelated images/networks. In particular, anonymous volumes created outside microgarden's managed persistence model are not automatically deleted.
 
 ```dotenv
 RUNTIME_CLEANUP_INTERVAL=1h
@@ -392,14 +392,14 @@ Production defaults to:
     └── images/
 ```
 
-The control-plane container sees `control/` and `releases/`. The agent sees the full Microgarden data root. Hosted applications see only their own configured persistent mount.
+The control-plane container sees `control/` and `releases/`. The agent sees the full microgarden data root. Hosted applications see only their own configured persistent mount.
 
 ## Backups
 
 There are two layers:
 
-1. SQLite/control snapshots handled by Microgarden's existing backup commands.
-2. Restic/off-site backup of the entire Microgarden data root through `ops/backup.sh`.
+1. SQLite/control snapshots handled by microgarden's existing backup commands.
+2. Restic/off-site backup of the entire microgarden data root through `ops/backup.sh`.
 
 The full-data Restic path covers control data, application persistent data, releases, and retained snapshots. The application-secret encryption key is deliberately separate; back it up independently and securely if you need encrypted application secrets to be recoverable from a restored database.
 
@@ -535,7 +535,7 @@ microgarden-probe
 
 ## Scope of v1.0
 
-Microgarden remains intentionally smaller than a general PaaS. v1.0 does not attempt to provide:
+microgarden remains intentionally smaller than a general PaaS. v1.0 does not attempt to provide:
 
 - Git/source builds;
 - arbitrary buildpack detection;
@@ -576,4 +576,4 @@ make frontend-lock
 
 ### Drag-and-drop uploads
 
-The application view accepts drag-and-drop for `.env` imports and static ZIP releases. This is particularly useful on macOS, where Finder/Open dialogs may hide or disable dotfiles such as `.env`. Drop the file directly onto the indicated target; clicking the same target still opens the normal file picker. `.env` imports are validated by Microgarden after reading the file and are limited to 256 KiB. Static release ZIPs retain the 64 MiB upload limit.
+The application view accepts drag-and-drop for `.env` imports and static ZIP releases. This is particularly useful on macOS, where Finder/Open dialogs may hide or disable dotfiles such as `.env`. Drop the file directly onto the indicated target; clicking the same target still opens the normal file picker. `.env` imports are validated by microgarden after reading the file and are limited to 256 KiB. Static release ZIPs retain the 64 MiB upload limit.
