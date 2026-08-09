@@ -1,6 +1,6 @@
 # microgarden
 
-Microgarden is a small, single-owner application hosting control plane derived from Flowerpress. The management interface is intended to live at a private administrative origin such as `apps.survanity.com`, while hosted applications use independent public hostnames such as `garden.neworigami.com`, `void.neworigami.com`, or another domain entirely.
+microgarden is a small, single-owner application hosting control plane derived from Flowerpress. The management interface is intended to live at a private administrative origin such as `apps.survanity.com`, while hosted applications use independent public hostnames such as `garden.neworigami.com`, `void.neworigami.com`, or another domain entirely.
 
 Version 0.4.1 keeps the constrained runtime-agent model, private GHCR pulls, encrypted application configuration/secrets, management-domain wildcard handling, and the image-only public root. This storage-focused patch adds configurable persistent container paths and prevents image-declared Docker volumes from silently becoming unmanaged anonymous state volumes. The control plane remains available at `/login`, `/register`, `/dashboard`, and `/applications`.
 
@@ -15,7 +15,7 @@ Internet
    v                                                         v
 apps.survanity.com                                    garden.neworigami.com
    |                                                         |
-Microgarden control plane                                    |
+microgarden control plane                                    |
    |                                                         |
    | /run/microgarden/agent.sock                             |
    v                                                         |
@@ -89,7 +89,7 @@ For a desired-running application, the agent:
 
 Reconciliation is idempotent. Sending the same specification repeatedly should not recreate an already-correct runtime.
 
-Applications deleted from Microgarden are pruned from Docker on the next reconciliation: their runtime container and application network are removed. Persistent application data is deliberately retained on disk so deleting metadata is not an implicit data-destruction operation.
+Applications deleted from microgarden are pruned from Docker on the next reconciliation: their runtime container and application network are removed. Persistent application data is deliberately retained on disk so deleting metadata is not an implicit data-destruction operation.
 
 ## Runtime isolation
 
@@ -138,7 +138,7 @@ release.zip
 
 `index.html` must be at the ZIP root. Upload handling rejects path traversal and symlink entries and enforces limits of 64 MiB compressed, 256 MiB extracted, and 10,000 archive entries.
 
-The extracted release directory is immutable from the runtime's perspective and is bind-mounted read-only as `/site`. Static releases run through the bundled `microgarden-static` Go server on `:8080`; it serves real files directly and falls back to the release root `index.html` for client-side SPA routes. The agent reuses its own already-pulled Microgarden image for this runtime rather than depending on a separate static-server image.
+The extracted release directory is immutable from the runtime's perspective and is bind-mounted read-only as `/site`. Static releases run through the bundled `microgarden-static` Go server on `:8080`; it serves real files directly and falls back to the release root `index.html` for client-side SPA routes. The agent reuses its own already-pulled microgarden image for this runtime rather than depending on a separate static-server image.
 
 Static release deletion removes that release's extracted files. Deleting an application removes all of its static release files while retaining `applications/<id>/data` if any exists.
 
@@ -164,7 +164,7 @@ The agent mounts only that application's managed persistent directory at the con
 
 ### Private GHCR images
 
-Microgarden v0.3 can pull private `ghcr.io` releases without relying on a prior host-level `docker login`. Registry credentials belong only to the runtime agent. GitHub Packages currently requires a personal access token (classic) for this external authentication path; `read:packages` is sufficient for image downloads.
+microgarden v0.3 can pull private `ghcr.io` releases without relying on a prior host-level `docker login`. Registry credentials belong only to the runtime agent. GitHub Packages currently requires a personal access token (classic) for this external authentication path; `read:packages` is sufficient for image downloads.
 
 Set the GitHub account name in `.env`:
 
@@ -193,7 +193,7 @@ sha256:...
 
 Credential rotation therefore does not require modifying existing release records; replace the secret file and recreate/restart the agent.
 
-This agent credential applies to hosted application releases. If Microgarden's own `APP_IMAGE` is private, Docker Compose must still be able to pull that image before the agent starts (for example through host/CI registry authentication).
+This agent credential applies to hosted application releases. If microgarden's own `APP_IMAGE` is private, Docker Compose must still be able to pull that image before the agent starts (for example through host/CI registry authentication).
 
 ## Public management-domain root
 
@@ -212,11 +212,11 @@ renders the bundled `him.png` centered in the viewport with `yeah?` beneath it i
 /applications
 ```
 
-The authenticated Microgarden header links to `/dashboard`, so the public `/` route is never needed for control-plane navigation.
+The authenticated microgarden header links to `/dashboard`, so the public `/` route is never needed for control-plane navigation.
 
 ## Caddy routing
 
-Microgarden's management hostname is independent from hosted domains. An application may therefore be managed at:
+microgarden's management hostname is independent from hosted domains. An application may therefore be managed at:
 
 ```text
 apps.survanity.com
@@ -228,7 +228,7 @@ while running at:
 garden.neworigami.com
 ```
 
-The agent is the source of truth for Microgarden-managed Caddy routes. It generates the complete active routing configuration and loads it through:
+The agent is the source of truth for microgarden-managed Caddy routes. It generates the complete active routing configuration and loads it through:
 
 ```text
 /run/caddy-admin/admin.sock
@@ -238,13 +238,13 @@ The Caddy admin socket is mounted only by Caddy and the runtime agent. It is not
 
 Public and unlisted applications route to their running container. Private applications retain their hostname configuration but return `404`. Applications that are not currently runnable return `503` rather than being silently routed to a stale container.
 
-Microgarden prevents an application from claiming the management hostname or any hostname beneath it. A wildcard management route also canonicalizes one-label subdomains back to the public root:
+microgarden prevents an application from claiming the management hostname or any hostname beneath it. A wildcard management route also canonicalizes one-label subdomains back to the public root:
 
 ```text
 anything.apps.survanity.com -> https://apps.survanity.com/
 ```
 
-For a public deployment, DNS must point the wildcard hostname at the Microgarden ingress. HTTPS wildcard routing also requires a certificate covering `*.SITE_ADDRESS`; public ACME wildcard issuance requires DNS-challenge support (or an externally provisioned wildcard certificate). Docker Desktop/local Caddy can use its local CA for local testing.
+For a public deployment, DNS must point the wildcard hostname at the microgarden ingress. HTTPS wildcard routing also requires a certificate covering `*.SITE_ADDRESS`; public ACME wildcard issuance requires DNS-challenge support (or an externally provisioned wildcard certificate). Docker Desktop/local Caddy can use its local CA for local testing.
 
 ## Application configuration and secrets
 
@@ -256,7 +256,7 @@ Two kinds are supported:
 - `secret`: encrypted before it is stored, injected as a container environment variable, and never returned to the browser after save;
 - `secret_file`: encrypted before storage, installed into the stopped container at `/run/microgarden-secrets/<lowercase-name>`, and exposed to the application through `<NAME>_FILE`.
 
-Configuration names must match `[A-Za-z_][A-Za-z0-9_]*`. The `MICROGARDEN_*` namespace is reserved. Microgarden injects runtime metadata automatically:
+Configuration names must match `[A-Za-z_][A-Za-z0-9_]*`. The `MICROGARDEN_*` namespace is reserved. microgarden injects runtime metadata automatically:
 
 ```text
 MICROGARDEN_APP_ID
@@ -265,9 +265,9 @@ MICROGARDEN_RELEASE_VERSION
 MICROGARDEN_PRIMARY_DOMAIN
 ```
 
-The master encryption key is an operator secret at `./secrets/env_key` locally (mounted as `/run/secrets/env_key` in the control plane). `ops/init-local.sh` and `ops/init-host.sh` generate it when absent. It is deliberately excluded from Git and should be stored separately from Microgarden backups. A database backup without this key cannot decrypt hosted-application secret values.
+The master encryption key is an operator secret at `./secrets/env_key` locally (mounted as `/run/secrets/env_key` in the control plane). `ops/init-local.sh` and `ops/init-host.sh` generate it when absent. It is deliberately excluded from Git and should be stored separately from microgarden backups. A database backup without this key cannot decrypt hosted-application secret values.
 
-Secret plaintext is resolved only by the control plane during reconciliation and sent to the local runtime agent over the private Unix socket. Secret environment values are supplied to Docker as hosted-container environment values. Secret-file values are copied into the newly-created stopped container before it starts, so they do not appear in Docker inspect environment output. Secret values are never written to release records, Docker labels, Caddy configuration, or audit/log output by Microgarden.
+Secret plaintext is resolved only by the control plane during reconciliation and sent to the local runtime agent over the private Unix socket. Secret environment values are supplied to Docker as hosted-container environment values. Secret-file values are copied into the newly-created stopped container before it starts, so they do not appear in Docker inspect environment output. Secret values are never written to release records, Docker labels, Caddy configuration, or audit/log output by microgarden.
 
 ## Runtime observations
 
@@ -308,7 +308,7 @@ When testing live runtime behavior, do not pair Vite with the native macOS Go ba
 make dev-runtime
 ```
 
-The development Compose override publishes the Dockerized control plane only on `127.0.0.1:8080`, then Vite proxies `/api/*` there while the control plane talks to the real agent socket. This preserves frontend hot reload without accidentally querying a second, host-native Microgarden backend.
+The development Compose override publishes the Dockerized control plane only on `127.0.0.1:8080`, then Vite proxies `/api/*` there while the control plane talks to the real agent socket. This preserves frontend hot reload without accidentally querying a second, host-native microgarden backend.
 
 Validation:
 
@@ -387,7 +387,7 @@ Initialize the persistent host/NVMe directories once:
 sudo ./ops/init-host.sh /srv/microgarden
 ```
 
-This creates the control/release directories as UID/GID `10001:10001` for the unprivileged Microgarden process and leaves the hosted-application data root agent-owned.
+This creates the control/release directories as UID/GID `10001:10001` for the unprivileged microgarden process and leaves the hosted-application data root agent-owned.
 
 Then deploy:
 
@@ -399,15 +399,15 @@ The deployment preflight checks the data-root layout and Docker socket, snapshot
 
 ## DNS
 
-Application domains are explicit records in Microgarden. DNS must point those hostnames at the machine running Caddy. Microgarden does not alter DNS itself.
+Application domains are explicit records in microgarden. DNS must point those hostnames at the machine running Caddy. microgarden does not alter DNS itself.
 
 For example:
 
 ```text
-apps.survanity.com       -> Microgarden host
+apps.survanity.com       -> microgarden host
 neworigami.com           -> NewOrigami host
- garden.neworigami.com   -> Microgarden/Caddy host
- void.neworigami.com     -> Microgarden/Caddy host
+ garden.neworigami.com   -> microgarden/Caddy host
+ void.neworigami.com     -> microgarden/Caddy host
 ```
 
 Those may all be the same physical machine if desired.
@@ -432,14 +432,14 @@ Code rollback and data rollback remain intentionally separate. Reverting a conta
 
 ## NewOrigami integration
 
-NewOrigami should continue to reference Microgarden applications by stable ID and cache enough public metadata to render without a live dependency:
+NewOrigami should continue to reference microgarden applications by stable ID and cache enough public metadata to render without a live dependency:
 
 ```text
 hosted_application_id  = app_...
 hosted_application_url = https://garden.neworigami.com
 ```
 
-NewOrigami should not read Microgarden's SQLite database directly. A narrow machine-to-machine synchronization API can be added later.
+NewOrigami should not read microgarden's SQLite database directly. A narrow machine-to-machine synchronization API can be added later.
 
 ## Machine endpoints
 
@@ -482,7 +482,7 @@ Those can be added without changing the core `desired state -> constrained agent
 
 Container applications have a `persistent_path` setting. `/data` remains the default, but existing images may use paths such as `/app/data` or `/var/lib/project`.
 
-Microgarden always keeps the host-side storage at:
+microgarden always keeps the host-side storage at:
 
 ```text
 /srv/microgarden/applications/<application-id>/data
@@ -492,22 +492,22 @@ Microgarden always keeps the host-side storage at:
 
 Before creating a container, the runtime agent inspects the image's declared Docker `VOLUME` entries:
 
-- no declared volumes: the configured Microgarden path is used normally;
-- exactly one declared volume matching `persistent_path`: the Microgarden bind overrides the image volume and remains durable;
+- no declared volumes: the configured microgarden path is used normally;
+- exactly one declared volume matching `persistent_path`: the microgarden bind overrides the image volume and remains durable;
 - declared volumes that do not match `persistent_path`: startup is refused with an actionable warning;
 - additional declared volumes beyond the managed path: startup is refused rather than allowing Docker to create unmanaged anonymous state volumes.
 
-Microgarden v0.4.1 intentionally manages one persistent data path per application.
+microgarden v0.4.1 intentionally manages one persistent data path per application.
 
 
 ### Upgrading a v0.4 container that already used an anonymous image volume
 
-v0.4 always mounted Microgarden storage at `/data`. If an image declared another volume such as `/app/data`, Docker may already have created an anonymous volume there. v0.4.1 detects this mismatch and, when the old container still exists, leaves it running rather than replacing it immediately.
+v0.4 always mounted microgarden storage at `/data`. If an image declared another volume such as `/app/data`, Docker may already have created an anonymous volume there. v0.4.1 detects this mismatch and, when the old container still exists, leaves it running rather than replacing it immediately.
 
-Before changing `persistent_path` to the image volume, copy the old state into Microgarden's managed application directory. For a running legacy container where `/data` is the existing Microgarden bind, a common one-time migration is:
+Before changing `persistent_path` to the image volume, copy the old state into microgarden's managed application directory. For a running legacy container where `/data` is the existing microgarden bind, a common one-time migration is:
 
 ```sh
 docker exec <container> sh -lc 'cp -a /app/data/. /data/'
 ```
 
-Verify the copied data before saving `persistent_path=/app/data`. The next reconciliation will bind the same Microgarden-managed host directory at `/app/data` and replacements will thereafter retain the data. Microgarden does not automatically merge anonymous-volume contents because doing so could overwrite existing managed state.
+Verify the copied data before saving `persistent_path=/app/data`. The next reconciliation will bind the same microgarden-managed host directory at `/app/data` and replacements will thereafter retain the data. microgarden does not automatically merge anonymous-volume contents because doing so could overwrite existing managed state.
