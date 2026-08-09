@@ -6,24 +6,26 @@ import (
 )
 
 type ApplicationInput struct {
-	Name           string
-	Slug           string
-	Description    string
-	RuntimeType    string
-	Visibility     string
-	PrimaryDomain  string
-	PersistentPath string
+	Name                 string
+	Slug                 string
+	Description          string
+	RuntimeType          string
+	Visibility           string
+	PrimaryDomain        string
+	PersistentPath       string
+	HealthPath           string
+	HealthTimeoutSeconds int
 }
 
 func scanApplication(row sqliteRow) Application {
 	return Application{
 		ID: row.text(0), Name: row.text(1), Slug: row.text(2), Description: row.text(3), RuntimeType: row.text(4), PersistentPath: row.text(5),
-		DesiredState: row.text(6), RuntimeStatus: "not_connected", Visibility: row.text(7), ActiveReleaseID: row.text(8),
-		PrimaryDomain: row.text(9), CreatedAt: parseTime(row.text(10)), UpdatedAt: parseTime(row.text(11)),
+		HealthPath: row.text(6), HealthTimeoutSeconds: int(row.int64(7)), DesiredState: row.text(8), RuntimeStatus: "not_connected", Visibility: row.text(9), ActiveReleaseID: row.text(10),
+		PrimaryDomain: row.text(11), CreatedAt: parseTime(row.text(12)), UpdatedAt: parseTime(row.text(13)),
 	}
 }
 
-const applicationSelect = `SELECT a.id,a.name,a.slug,a.description,a.runtime_type,a.persistent_path,a.desired_state,a.visibility,COALESCE(a.active_release_id,''),
+const applicationSelect = `SELECT a.id,a.name,a.slug,a.description,a.runtime_type,a.persistent_path,a.health_path,a.health_timeout_seconds,a.desired_state,a.visibility,COALESCE(a.active_release_id,''),
 	COALESCE((SELECT d.hostname FROM domains d WHERE d.application_id=a.id AND d.primary_flag=1 LIMIT 1),''),a.created_at,a.updated_at FROM applications a`
 
 func (s *Store) ListApplications() ([]Application, error) {
@@ -64,6 +66,16 @@ func (s *Store) CreateApplication(input ApplicationInput) (Application, error) {
 		return Application{}, err
 	}
 	input.PersistentPath = persistentPath
+	healthPath, err := NormalizeHealthPath(input.HealthPath)
+	if err != nil {
+		return Application{}, err
+	}
+	input.HealthPath = healthPath
+	healthTimeout, err := NormalizeHealthTimeout(input.HealthTimeoutSeconds)
+	if err != nil {
+		return Application{}, err
+	}
+	input.HealthTimeoutSeconds = healthTimeout
 	if err := validateApplicationFields(input.Name, input.Slug, input.RuntimeType, input.Visibility); err != nil {
 		return Application{}, err
 	}
@@ -78,7 +90,7 @@ func (s *Store) CreateApplication(input ApplicationInput) (Application, error) {
 	}
 	id := newID("app_")
 	now := nowString()
-	if _, err = s.db.exec(`INSERT INTO applications(id,name,slug,description,runtime_type,persistent_path,desired_state,visibility,created_at,updated_at) VALUES(?,?,?,?,?,?,'stopped',?,?,?)`, id, input.Name, input.Slug, input.Description, input.RuntimeType, input.PersistentPath, input.Visibility, now, now); err != nil {
+	if _, err = s.db.exec(`INSERT INTO applications(id,name,slug,description,runtime_type,persistent_path,health_path,health_timeout_seconds,desired_state,visibility,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,'stopped',?,?,?)`, id, input.Name, input.Slug, input.Description, input.RuntimeType, input.PersistentPath, input.HealthPath, input.HealthTimeoutSeconds, input.Visibility, now, now); err != nil {
 		rollback(s.db)
 		if uniqueViolation(err, "applications.slug") {
 			return Application{}, ErrSlugTaken
@@ -109,6 +121,16 @@ func (s *Store) UpdateApplication(id string, input ApplicationInput) (Applicatio
 		return Application{}, err
 	}
 	input.PersistentPath = persistentPath
+	healthPath, err := NormalizeHealthPath(input.HealthPath)
+	if err != nil {
+		return Application{}, err
+	}
+	input.HealthPath = healthPath
+	healthTimeout, err := NormalizeHealthTimeout(input.HealthTimeoutSeconds)
+	if err != nil {
+		return Application{}, err
+	}
+	input.HealthTimeoutSeconds = healthTimeout
 	if err := validateApplicationFields(input.Name, input.Slug, input.RuntimeType, input.Visibility); err != nil {
 		return Application{}, err
 	}
@@ -137,7 +159,7 @@ func (s *Store) UpdateApplication(id string, input ApplicationInput) (Applicatio
 	if _, err = s.db.exec("BEGIN IMMEDIATE"); err != nil {
 		return Application{}, err
 	}
-	changes, err := s.db.exec(`UPDATE applications SET name=?,slug=?,description=?,runtime_type=?,persistent_path=?,visibility=?,updated_at=? WHERE id=?`, input.Name, input.Slug, input.Description, input.RuntimeType, input.PersistentPath, input.Visibility, nowString(), id)
+	changes, err := s.db.exec(`UPDATE applications SET name=?,slug=?,description=?,runtime_type=?,persistent_path=?,health_path=?,health_timeout_seconds=?,visibility=?,updated_at=? WHERE id=?`, input.Name, input.Slug, input.Description, input.RuntimeType, input.PersistentPath, input.HealthPath, input.HealthTimeoutSeconds, input.Visibility, nowString(), id)
 	if err != nil {
 		rollback(s.db)
 		if uniqueViolation(err, "applications.slug") {

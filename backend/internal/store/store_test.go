@@ -169,7 +169,57 @@ func TestV04DatabaseMigratesPersistentPath(t *testing.T) {
 	if got != "/data" {
 		t.Fatalf("migrated persistent path = %q, want /data", got)
 	}
-	if st.SchemaVersion() != 3 {
-		t.Fatalf("schema version = %d, want 3", st.SchemaVersion())
+	var healthPath string
+	var healthTimeout int64
+	if err := st.db.query(`SELECT health_path,health_timeout_seconds FROM applications WHERE id='app_aaaaaaaaaaaaaaaaaaaaaaaa'`, nil, func(row sqliteRow) error {
+		healthPath, healthTimeout = row.text(0), row.int64(1)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if healthPath != "" || healthTimeout != 30 {
+		t.Fatalf("migrated health policy = %q/%d, want disabled/30", healthPath, healthTimeout)
+	}
+	if st.SchemaVersion() != 4 {
+		t.Fatalf("schema version = %d, want 4", st.SchemaVersion())
+	}
+}
+
+func TestHealthPolicyValidation(t *testing.T) {
+	if got, err := NormalizeHealthPath("/healthz"); err != nil || got != "/healthz" {
+		t.Fatalf("health path = %q err=%v", got, err)
+	}
+	if got, err := NormalizeHealthPath(""); err != nil || got != "" {
+		t.Fatalf("disabled health path = %q err=%v", got, err)
+	}
+	for _, bad := range []string{"healthz", "https://example.test/healthz", "/bad\npath"} {
+		if _, err := NormalizeHealthPath(bad); err == nil {
+			t.Fatalf("expected health path %q to fail", bad)
+		}
+	}
+	if got, err := NormalizeHealthTimeout(0); err != nil || got != 30 {
+		t.Fatalf("default health timeout = %d err=%v", got, err)
+	}
+	if _, err := NormalizeHealthTimeout(1); err == nil {
+		t.Fatal("expected one-second health timeout to fail")
+	}
+}
+
+func TestDeploymentHistoryRetainsReleaseConfigSnapshotAndContainer(t *testing.T) {
+	st := openTestStore(t)
+	app, err := st.CreateApplication(ApplicationInput{Name: "history", Slug: "history", RuntimeType: "container", Visibility: "private", PrimaryDomain: "history.example.test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	item, err := st.RecordDeployment(DeploymentInput{ApplicationID: app.ID, Action: "replace", Status: "success", ReleaseID: "rel_new", PreviousReleaseID: "rel_old", SnapshotID: "snap_before", ConfigHash: "cfg_new", PreviousConfigHash: "cfg_old", ContainerID: "deadbeef", Message: "healthy"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if item.ConfigHash != "cfg_new" || item.PreviousConfigHash != "cfg_old" || item.SnapshotID != "snap_before" || item.ContainerID != "deadbeef" {
+		t.Fatalf("unexpected deployment event: %#v", item)
+	}
+	items, err := st.ListDeployments(app.ID, 10)
+	if err != nil || len(items) != 1 {
+		t.Fatalf("deployment list len=%d err=%v", len(items), err)
 	}
 }

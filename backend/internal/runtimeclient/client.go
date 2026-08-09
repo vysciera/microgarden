@@ -37,7 +37,7 @@ func New(socket string) *Client {
 		},
 		DisableCompression: true,
 	}
-	return &Client{socket: socket, http: &http.Client{Transport: transport, Timeout: 2 * time.Minute}}
+	return &Client{socket: socket, http: &http.Client{Transport: transport, Timeout: 10 * time.Minute}}
 }
 
 func (c *Client) Configured() bool { return c != nil && c.socket != "" }
@@ -93,9 +93,9 @@ func (c *Client) Health(ctx context.Context) (agentproto.AgentHealth, error) {
 	return value, err
 }
 
-func (c *Client) Reconcile(ctx context.Context, applications []agentproto.ApplicationSpec) (agentproto.ReconcileResponse, error) {
+func (c *Client) Reconcile(ctx context.Context, applications []agentproto.ApplicationSpec, knownImages []string) (agentproto.ReconcileResponse, error) {
 	var value agentproto.ReconcileResponse
-	err := c.request(ctx, http.MethodPost, "/v1/reconcile", agentproto.ReconcileRequest{Applications: applications}, &value)
+	err := c.request(ctx, http.MethodPost, "/v1/reconcile", agentproto.ReconcileRequest{Applications: applications, KnownImages: knownImages}, &value)
 	return value, err
 }
 
@@ -123,5 +123,32 @@ func (c *Client) Logs(ctx context.Context, applicationID string, tail int) (agen
 	var value agentproto.LogsResponse
 	endpoint := path.Join("/v1/applications", applicationID, "logs") + "?tail=" + strconv.Itoa(tail)
 	err := c.request(ctx, http.MethodGet, endpoint, nil, &value)
+	return value, err
+}
+
+func (c *Client) Storage(ctx context.Context, applicationID string) (agentproto.StorageInfo, error) {
+	var value agentproto.StorageInfo
+	endpoint := path.Join("/v1/applications", applicationID, "storage")
+	err := c.request(ctx, http.MethodGet, endpoint, nil, &value)
+	return value, err
+}
+
+func (c *Client) Snapshot(ctx context.Context, applicationID, reason string) (agentproto.SnapshotInfo, error) {
+	var value agentproto.SnapshotInfo
+	endpoint := path.Join("/v1/applications", applicationID, "snapshots")
+	err := c.request(ctx, http.MethodPost, endpoint, agentproto.SnapshotRequest{Reason: reason}, &value)
+	return value, err
+}
+
+func (c *Client) RestoreSnapshot(ctx context.Context, applicationID, snapshotID string) (agentproto.SnapshotInfo, error) {
+	var value agentproto.SnapshotInfo
+	endpoint := path.Join("/v1/applications", applicationID, "snapshots", snapshotID, "restore")
+	err := c.request(ctx, http.MethodPost, endpoint, nil, &value)
+	return value, err
+}
+
+func (c *Client) Cleanup(ctx context.Context, knownImages []string) (agentproto.CleanupReport, error) {
+	var value agentproto.CleanupReport
+	err := c.request(ctx, http.MethodPost, "/v1/cleanup", agentproto.CleanupRequest{KnownImages: knownImages}, &value)
 	return value, err
 }

@@ -34,18 +34,27 @@ type Config struct {
 	MemoryLimitBytes   int64
 	NanoCPUs           int64
 	PidsLimit          int64
+	SnapshotRetention  int
+	CleanupInterval    time.Duration
 	Logger             *slog.Logger
 	Version            string
 }
 
+type deploymentFailure struct {
+	Key     string
+	Message string
+}
+
 type Agent struct {
-	config       Config
-	docker       *dockerClient
-	caddy        *caddyClient
-	mu           sync.Mutex
-	statuses     map[string]agentproto.RuntimeStatus
-	specs        map[string]agentproto.ApplicationSpec
-	reconciledAt time.Time
+	config            Config
+	docker            *dockerClient
+	caddy             *caddyClient
+	mu                sync.Mutex
+	statuses          map[string]agentproto.RuntimeStatus
+	specs             map[string]agentproto.ApplicationSpec
+	reconciledAt      time.Time
+	lastCleanup       time.Time
+	failedDeployments map[string]deploymentFailure
 }
 
 func New(config Config) (*Agent, error) {
@@ -87,23 +96,30 @@ func New(config Config) (*Agent, error) {
 	if config.PidsLimit <= 0 {
 		config.PidsLimit = 256
 	}
+	if config.SnapshotRetention <= 0 {
+		config.SnapshotRetention = 5
+	}
+	if config.CleanupInterval <= 0 {
+		config.CleanupInterval = time.Hour
+	}
 	if config.Version == "" {
 		config.Version = "dev"
 	}
 	if !validHostname(config.SiteAddress) {
 		return nil, errors.New("SITE_ADDRESS must be a valid management hostname")
 	}
-	for _, directory := range []string{config.DataRoot, filepath.Join(config.DataRoot, "applications"), filepath.Join(config.DataRoot, "releases")} {
+	for _, directory := range []string{config.DataRoot, filepath.Join(config.DataRoot, "applications"), filepath.Join(config.DataRoot, "releases"), filepath.Join(config.DataRoot, "agent", "images")} {
 		if err := os.MkdirAll(directory, 0o700); err != nil {
 			return nil, err
 		}
 	}
 	return &Agent{
-		config:   config,
-		docker:   newDockerClient(config.DockerSocket),
-		caddy:    newCaddyClient(config.CaddyAdminSocket),
-		statuses: map[string]agentproto.RuntimeStatus{},
-		specs:    map[string]agentproto.ApplicationSpec{},
+		config:            config,
+		docker:            newDockerClient(config.DockerSocket),
+		caddy:             newCaddyClient(config.CaddyAdminSocket),
+		statuses:          map[string]agentproto.RuntimeStatus{},
+		specs:             map[string]agentproto.ApplicationSpec{},
+		failedDeployments: map[string]deploymentFailure{},
 	}, nil
 }
 
@@ -138,6 +154,7 @@ func (a *Agent) Health(ctx context.Context) agentproto.AgentHealth {
 		DockerAPI:     a.docker.apiVersion,
 		Applications:  len(a.specs),
 		ReconciledAt:  a.reconciledAt,
+		LastCleanupAt: a.lastCleanup,
 	}
 	if a.config.GHCRUsername != "" {
 		value.Registries = []string{"ghcr.io"}
@@ -149,7 +166,7 @@ func (a *Agent) Health(ctx context.Context) agentproto.AgentHealth {
 	return value
 }
 
-func (a *Agent) Reconcile(ctx context.Context, specs []agentproto.ApplicationSpec) agentproto.ReconcileResponse {
+func (a *Agent) Reconcile(ctx context.Context, specs []agentproto.ApplicationSpec, knownImages []string) agentproto.ReconcileResponse {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 
@@ -165,8 +182,15 @@ func (a *Agent) Reconcile(ctx context.Context, specs []agentproto.ApplicationSpe
 		}
 		nextSpecs[spec.ID] = spec
 		wanted[spec.ID] = true
-		status := a.reconcileApplication(ctx, spec)
+		status, events := a.reconcileApplication(ctx, spec)
 		statuses[spec.ID] = status
+		response.Events = append(response.Events, events...)
+	}
+
+	for applicationID := range a.failedDeployments {
+		if !wanted[applicationID] {
+			delete(a.failedDeployments, applicationID)
+		}
 	}
 
 	if err := a.pruneContainers(ctx, wanted); err != nil {
@@ -174,6 +198,10 @@ func (a *Agent) Reconcile(ctx context.Context, specs []agentproto.ApplicationSpe
 	}
 	if err := a.pruneNetworks(ctx, wanted); err != nil {
 		a.config.Logger.Error("prune managed networks", "error", err)
+	}
+	if a.lastCleanup.IsZero() || time.Since(a.lastCleanup) >= a.config.CleanupInterval {
+		report := a.cleanupLocked(ctx, knownImages, wanted)
+		response.Cleanup = &report
 	}
 
 	caddyfile := renderCaddyfile(a.config.CaddyAdminConfig, a.config.SiteAddress, a.config.ManagementUpstream, specs, statuses)
@@ -189,127 +217,409 @@ func (a *Agent) Reconcile(ctx context.Context, specs []agentproto.ApplicationSpe
 		response.Statuses = append(response.Statuses, status)
 	}
 	sort.Slice(response.Statuses, func(i, j int) bool { return response.Statuses[i].ApplicationID < response.Statuses[j].ApplicationID })
+	sort.Slice(response.Events, func(i, j int) bool { return response.Events[i].CreatedAt.Before(response.Events[j].CreatedAt) })
 	return response
 }
 
-func (a *Agent) reconcileApplication(ctx context.Context, spec agentproto.ApplicationSpec) agentproto.RuntimeStatus {
-	status := agentproto.RuntimeStatus{ApplicationID: spec.ID, DesiredState: spec.DesiredState, State: "stopped"}
+func (a *Agent) reconcileApplication(ctx context.Context, spec agentproto.ApplicationSpec) (agentproto.RuntimeStatus, []agentproto.DeploymentEvent) {
+	status := agentproto.RuntimeStatus{ApplicationID: spec.ID, DesiredState: spec.DesiredState, State: "stopped", PersistentPath: spec.PersistentPath}
 	name := containerName(spec.ID)
 	network := networkName(spec.ID)
+	var events []agentproto.DeploymentEvent
+
+	if err := a.recoverInterruptedHandoff(ctx, spec.ID); err != nil {
+		status.State, status.Error = "failed", "recover interrupted deployment: "+err.Error()
+		return status, events
+	}
 
 	if spec.DesiredState == "stopped" {
+		delete(a.failedDeployments, spec.ID)
+		_ = a.docker.removeContainer(ctx, candidateContainerName(spec.ID), true)
 		container, err := a.docker.inspectContainer(ctx, name)
 		if err != nil {
 			if isDockerNotFound(err) {
-				return status
+				return status, events
 			}
 			status.State, status.Error = "failed", err.Error()
-			return status
+			return status, events
 		}
 		if container.State.Running {
 			status.State = "stopping"
 			if err := a.docker.stopContainer(ctx, name, 15); err != nil {
 				status.State, status.Error = "failed", err.Error()
-				return status
+				events = append(events, newDeploymentEvent(spec, "stop", "failed", container.Config.Labels["io.microgarden.release"], "", "", shortID(container.ID), err.Error()))
+				return status, events
 			}
+			events = append(events, newDeploymentEvent(spec, "stop", "success", container.Config.Labels["io.microgarden.release"], "", "", shortID(container.ID), "runtime stopped"))
 		}
-		return a.inspectStatus(ctx, spec, false)
+		return a.inspectStatus(ctx, spec, false), events
 	}
 
 	if spec.Release == nil {
 		status.State = "failed"
 		status.Error = "running applications require an active release"
-		return status
+		return status, events
 	}
 	if err := a.docker.ensureApplicationNetwork(ctx, network, spec.ID, a.config.CaddyContainer); err != nil {
 		status.State, status.Error = "failed", err.Error()
-		return status
+		return status, events
 	}
 
 	image, binds, command, err := a.runtimeDefinition(spec)
 	if err != nil {
 		status.State, status.Error = "failed", err.Error()
-		return status
+		return status, events
 	}
-	container, inspectErr := a.docker.inspectContainer(ctx, name)
-	if inspectErr != nil && !isDockerNotFound(inspectErr) {
-		status.State, status.Error = "failed", inspectErr.Error()
-		return status
-	}
-
-	imageReady := inspectErr == nil
-	if isDockerNotFound(inspectErr) {
+	if !a.docker.imageExists(ctx, image) {
 		status.State = "pulling"
-		credential, err := a.registryCredential(image)
-		if err != nil {
-			status.State, status.Error = "failed", err.Error()
-			return status
+		credential, credentialErr := a.registryCredential(image)
+		if credentialErr != nil {
+			status.State, status.Error = "failed", credentialErr.Error()
+			return status, events
 		}
-		if err := a.docker.pullImage(ctx, image, credential); err != nil && !a.docker.imageExists(ctx, image) {
-			status.State, status.Error = "failed", err.Error()
-			return status
+		if pullErr := a.docker.pullImage(ctx, image, credential); pullErr != nil && !a.docker.imageExists(ctx, image) {
+			status.State, status.Error = "failed", pullErr.Error()
+			events = append(events, newDeploymentEvent(spec, "pull", "failed", spec.Release.ID, "", "", "", pullErr.Error()))
+			return status, events
 		}
-		imageReady = true
+		a.markManagedImage(image)
 	}
 
-	if spec.RuntimeType == "container" && imageReady {
-		imageInfo, err := a.docker.inspectImage(ctx, image)
-		if err != nil {
-			status.State, status.Error = "failed", "inspect container image volumes: "+err.Error()
-			return status
+	if spec.RuntimeType == "container" {
+		imageInfo, inspectErr := a.docker.inspectImage(ctx, image)
+		if inspectErr != nil {
+			status.State, status.Error = "failed", "inspect container image volumes: "+inspectErr.Error()
+			return status, events
 		}
 		warnings, volumeErr := assessDeclaredVolumes(imageInfo.Config.Volumes, spec.PersistentPath)
 		status.Warnings = warnings
 		if volumeErr != nil {
-			if inspectErr == nil && container.State.Running {
+			container, existingErr := a.docker.inspectContainer(ctx, name)
+			if existingErr == nil && container.State.Running {
 				current := a.inspectStatus(ctx, spec, false)
 				current.Error = volumeErr.Error()
 				current.Warnings = warnings
-				return current
+				return current, events
 			}
 			status.State, status.Error = "failed", volumeErr.Error()
-			return status
+			return status, events
 		}
 	}
 
-	if inspectErr == nil && !containerMatches(container, spec, image) {
-		if container.State.Running {
-			_ = a.docker.stopContainer(ctx, name, 15)
-		}
-		if err := a.docker.removeContainer(ctx, name, true); err != nil {
-			status.State, status.Error = "failed", err.Error()
-			return status
-		}
-		inspectErr = &dockerError{StatusCode: 404}
+	container, inspectErr := a.docker.inspectContainer(ctx, name)
+	if inspectErr != nil && !isDockerNotFound(inspectErr) {
+		status.State, status.Error = "failed", inspectErr.Error()
+		return status, events
 	}
-	if isDockerNotFound(inspectErr) {
-		status.State = "creating"
-		payload := a.containerPayload(spec, image, network, binds, command)
-		if err := a.docker.createContainer(ctx, name, payload); err != nil {
-			status.State, status.Error = "failed", err.Error()
-			return status
+	if inspectErr == nil && containerMatches(container, spec, image) {
+		if !container.State.Running {
+			status.State = "starting"
+			if err := a.docker.startContainer(ctx, name); err != nil {
+				status.State, status.Error = "failed", err.Error()
+				events = append(events, newDeploymentEvent(spec, "start", "failed", spec.Release.ID, "", "", shortID(container.ID), err.Error()))
+				return status, events
+			}
+			events = append(events, newDeploymentEvent(spec, "start", "success", spec.Release.ID, "", "", shortID(container.ID), "runtime started"))
 		}
-		if len(spec.SecretFiles) > 0 {
-			if err := a.docker.copySecretFiles(ctx, name, spec.SecretFiles); err != nil {
-				_ = a.docker.removeContainer(ctx, name, true)
-				status.State, status.Error = "failed", "install secret files: "+err.Error()
-				return status
+		current := a.inspectStatus(ctx, spec, false)
+		if current.State == "running" {
+			if err := a.probeContainer(ctx, spec.ID, name, network, spec.HealthPath, spec.HealthTimeoutSeconds); err != nil {
+				current.Health = "unhealthy"
+				current.Error = err.Error()
+			} else if spec.HealthPath == "" {
+				current.Health = "disabled"
+			} else {
+				current.Health = "healthy"
 			}
 		}
+		current.Warnings = status.Warnings
+		if current.State == "running" && current.Error == "" {
+			delete(a.failedDeployments, spec.ID)
+		}
+		return current, events
 	}
-	container, err = a.docker.inspectContainer(ctx, name)
-	if err != nil {
+
+	key := deploymentKey(spec)
+	if isDockerNotFound(inspectErr) {
+		if failed, ok := a.failedDeployments[spec.ID]; ok && failed.Key == key {
+			status.State = "failed"
+			status.Error = "deployment paused after the previous candidate failed: " + failed.Message + "; stop/start the application or change its release/configuration to retry"
+			return status, events
+		}
+		created, event := a.createInitialRuntime(ctx, spec, image, network, binds, command)
+		created.Warnings = status.Warnings
+		if event.Status == "failed" {
+			a.failedDeployments[spec.ID] = deploymentFailure{Key: key, Message: event.Message}
+		} else {
+			delete(a.failedDeployments, spec.ID)
+		}
+		return created, append(events, event)
+	}
+
+	if failed, ok := a.failedDeployments[spec.ID]; ok && failed.Key == key {
+		current := a.inspectStatus(ctx, spec, false)
+		current.Warnings = status.Warnings
+		current.Error = "deployment paused after the previous candidate failed: " + failed.Message + "; stop/start the application or change its release/configuration to retry"
+		return current, events
+	}
+
+	replaced, event := a.replaceRuntime(ctx, spec, container, image, network, binds, command)
+	replaced.Warnings = status.Warnings
+	if event.Status == "failed" {
+		a.failedDeployments[spec.ID] = deploymentFailure{Key: key, Message: event.Message}
+	} else {
+		delete(a.failedDeployments, spec.ID)
+	}
+	return replaced, append(events, event)
+}
+
+func deploymentKey(spec agentproto.ApplicationSpec) string {
+	releaseID := ""
+	if spec.Release != nil {
+		releaseID = spec.Release.ID
+	}
+	return releaseID + "\x00" + spec.ConfigHash
+}
+
+func (a *Agent) createInitialRuntime(ctx context.Context, spec agentproto.ApplicationSpec, image, network string, binds, command []string) (agentproto.RuntimeStatus, agentproto.DeploymentEvent) {
+	name := containerName(spec.ID)
+	status := agentproto.RuntimeStatus{ApplicationID: spec.ID, DesiredState: spec.DesiredState, State: "creating", PersistentPath: spec.PersistentPath}
+	snapshotID := ""
+	if spec.RuntimeType == "container" {
+		snapshot, err := a.createSnapshot(spec.ID, "pre-deploy", "", "")
+		if err != nil {
+			status.State, status.Error = "failed", "pre-deploy snapshot failed: "+err.Error()
+			return status, newDeploymentEvent(spec, "deploy", "failed", spec.Release.ID, "", "", "", status.Error)
+		}
+		snapshotID = snapshot.ID
+	}
+	if err := a.docker.createContainer(ctx, name, a.containerPayload(spec, image, network, binds, command)); err != nil {
 		status.State, status.Error = "failed", err.Error()
-		return status
+		return status, newDeploymentEvent(spec, "deploy", "failed", spec.Release.ID, "", snapshotID, "", err.Error())
 	}
-	if !container.State.Running {
-		status.State = "starting"
-		if err := a.docker.startContainer(ctx, name); err != nil {
-			status.State, status.Error = "failed", err.Error()
-			return status
+	if len(spec.SecretFiles) > 0 {
+		if err := a.docker.copySecretFiles(ctx, name, spec.SecretFiles); err != nil {
+			_ = a.docker.removeContainer(ctx, name, true)
+			status.State, status.Error = "failed", "install secret files: "+err.Error()
+			return status, newDeploymentEvent(spec, "deploy", "failed", spec.Release.ID, "", snapshotID, "", status.Error)
 		}
 	}
-	return a.inspectStatus(ctx, spec, false)
+	if err := a.docker.startContainer(ctx, name); err != nil {
+		_ = a.docker.removeContainer(ctx, name, true)
+		restoreErr := error(nil)
+		if spec.RuntimeType == "container" && snapshotID != "" {
+			_, restoreErr = a.restoreSnapshotData(spec.ID, snapshotID)
+		}
+		status.State, status.Error = "failed", err.Error()
+		if restoreErr != nil {
+			status.Error += "; restore pre-deploy snapshot: " + restoreErr.Error()
+		}
+		return status, newDeploymentEvent(spec, "deploy", "failed", spec.Release.ID, "", snapshotID, "", status.Error)
+	}
+	container, _ := a.docker.inspectContainer(ctx, name)
+	if err := a.probeContainer(ctx, spec.ID, name, network, spec.HealthPath, spec.HealthTimeoutSeconds); err != nil {
+		_ = a.docker.stopContainer(ctx, name, 10)
+		_ = a.docker.removeContainer(ctx, name, true)
+		restoreErr := error(nil)
+		if spec.RuntimeType == "container" && snapshotID != "" {
+			_, restoreErr = a.restoreSnapshotData(spec.ID, snapshotID)
+		}
+		status.State = "failed"
+		status.Health = "unhealthy"
+		status.Error = err.Error()
+		if restoreErr != nil {
+			status.Error += "; restore pre-deploy snapshot: " + restoreErr.Error()
+		}
+		return status, newDeploymentEvent(spec, "deploy", "failed", spec.Release.ID, "", snapshotID, shortID(container.ID), status.Error)
+	}
+	status = a.inspectStatus(ctx, spec, false)
+	if spec.HealthPath == "" {
+		status.Health = "disabled"
+	} else {
+		status.Health = "healthy"
+	}
+	return status, newDeploymentEvent(spec, "deploy", "success", spec.Release.ID, "", snapshotID, shortID(container.ID), "release deployed and health gate passed")
+}
+
+func (a *Agent) replaceRuntime(ctx context.Context, spec agentproto.ApplicationSpec, previous dockerContainerInspect, image, network string, binds, command []string) (agentproto.RuntimeStatus, agentproto.DeploymentEvent) {
+	stableName := containerName(spec.ID)
+	candidateName := candidateContainerName(spec.ID)
+	previousName := previousContainerName(spec.ID)
+	previousRelease := previous.Config.Labels["io.microgarden.release"]
+	wasRunning := previous.State.Running
+	_ = a.docker.removeContainer(ctx, candidateName, true)
+	_ = a.docker.removeContainer(ctx, previousName, true)
+
+	snapshotID := ""
+	if spec.RuntimeType == "container" {
+		if wasRunning {
+			if err := a.docker.stopContainer(ctx, stableName, 15); err != nil {
+				status := a.inspectStatus(ctx, spec, false)
+				status.Error = err.Error()
+				return status, newReplacementEvent(spec, previous, "replace", "failed", spec.Release.ID, previousRelease, "", shortID(previous.ID), err.Error())
+			}
+		}
+		snapshot, err := a.createSnapshot(spec.ID, "pre-deploy", previousRelease, previous.Config.Labels["io.microgarden.config-hash"])
+		if err != nil {
+			if wasRunning {
+				_ = a.docker.startContainer(ctx, stableName)
+			}
+			status := a.inspectStatus(ctx, spec, false)
+			status.Error = "pre-deploy snapshot failed: " + err.Error()
+			return status, newReplacementEvent(spec, previous, "replace", "failed", spec.Release.ID, previousRelease, "", shortID(previous.ID), status.Error)
+		}
+		snapshotID = snapshot.ID
+	}
+
+	if err := a.docker.createContainer(ctx, candidateName, a.containerPayload(spec, image, network, binds, command)); err != nil {
+		if wasRunning && spec.RuntimeType == "container" {
+			_ = a.docker.startContainer(ctx, stableName)
+		}
+		status := a.inspectStatus(ctx, spec, false)
+		status.Error = err.Error()
+		return status, newReplacementEvent(spec, previous, "replace", "failed", spec.Release.ID, previousRelease, snapshotID, shortID(previous.ID), err.Error())
+	}
+	if len(spec.SecretFiles) > 0 {
+		if err := a.docker.copySecretFiles(ctx, candidateName, spec.SecretFiles); err != nil {
+			_ = a.docker.removeContainer(ctx, candidateName, true)
+			if wasRunning && spec.RuntimeType == "container" {
+				_ = a.docker.startContainer(ctx, stableName)
+			}
+			status := a.inspectStatus(ctx, spec, false)
+			status.Error = "install secret files: " + err.Error()
+			return status, newReplacementEvent(spec, previous, "replace", "failed", spec.Release.ID, previousRelease, snapshotID, shortID(previous.ID), status.Error)
+		}
+	}
+	if err := a.docker.startContainer(ctx, candidateName); err != nil {
+		_ = a.docker.removeContainer(ctx, candidateName, true)
+		recoveryErr := a.restorePreviousStatefulRuntime(ctx, spec, snapshotID, stableName, wasRunning)
+		status := a.inspectStatus(ctx, spec, false)
+		status.Error = err.Error()
+		if recoveryErr != nil {
+			status.Error += "; " + recoveryErr.Error()
+		}
+		return status, newReplacementEvent(spec, previous, "replace", "failed", spec.Release.ID, previousRelease, snapshotID, shortID(previous.ID), status.Error)
+	}
+	if err := a.probeContainer(ctx, spec.ID, candidateName, network, spec.HealthPath, spec.HealthTimeoutSeconds); err != nil {
+		_ = a.docker.stopContainer(ctx, candidateName, 5)
+		_ = a.docker.removeContainer(ctx, candidateName, true)
+		recoveryErr := a.restorePreviousStatefulRuntime(ctx, spec, snapshotID, stableName, wasRunning)
+		status := a.inspectStatus(ctx, spec, false)
+		status.Error = "candidate failed health gate; previous runtime retained"
+		if spec.RuntimeType == "container" && recoveryErr == nil {
+			status.Error = "candidate failed health gate; pre-deploy data restored and previous runtime retained"
+		}
+		status.Error += ": " + err.Error()
+		if recoveryErr != nil {
+			status.Error += "; " + recoveryErr.Error()
+		}
+		return status, newReplacementEvent(spec, previous, "replace", "failed", spec.Release.ID, previousRelease, snapshotID, shortID(previous.ID), status.Error)
+	}
+
+	// Preserve the previous container until the candidate has passed its health
+	// gate. Renaming gives us a reversible hand-off without exposing host ports.
+	if err := a.docker.renameContainer(ctx, stableName, previousName); err != nil {
+		_ = a.docker.stopContainer(ctx, candidateName, 5)
+		_ = a.docker.removeContainer(ctx, candidateName, true)
+		recoveryErr := a.restorePreviousStatefulRuntime(ctx, spec, snapshotID, stableName, wasRunning)
+		status := a.inspectStatus(ctx, spec, false)
+		status.Error = "prepare runtime hand-off: " + err.Error()
+		if recoveryErr != nil {
+			status.Error += "; " + recoveryErr.Error()
+		}
+		return status, newReplacementEvent(spec, previous, "replace", "failed", spec.Release.ID, previousRelease, snapshotID, shortID(previous.ID), status.Error)
+	}
+	if err := a.docker.renameContainer(ctx, candidateName, stableName); err != nil {
+		_ = a.docker.stopContainer(ctx, candidateName, 5)
+		_ = a.docker.removeContainer(ctx, candidateName, true)
+		renameErr := a.docker.renameContainer(ctx, previousName, stableName)
+		var recoveryErr error
+		if renameErr == nil {
+			recoveryErr = a.restorePreviousStatefulRuntime(ctx, spec, snapshotID, stableName, wasRunning)
+		}
+		status := a.inspectStatus(ctx, spec, false)
+		status.Error = "activate candidate runtime: " + err.Error()
+		if renameErr != nil {
+			status.Error += "; restore previous container name: " + renameErr.Error()
+		}
+		if recoveryErr != nil {
+			status.Error += "; " + recoveryErr.Error()
+		}
+		return status, newReplacementEvent(spec, previous, "replace", "failed", spec.Release.ID, previousRelease, snapshotID, shortID(previous.ID), status.Error)
+	}
+	_ = a.docker.stopContainer(ctx, previousName, 5)
+	_ = a.docker.removeContainer(ctx, previousName, true)
+	status := a.inspectStatus(ctx, spec, false)
+	if spec.HealthPath == "" {
+		status.Health = "disabled"
+	} else {
+		status.Health = "healthy"
+	}
+	return status, newReplacementEvent(spec, previous, "replace", "success", spec.Release.ID, previousRelease, snapshotID, status.ContainerID, "candidate passed health gate and replaced previous runtime")
+}
+
+func newDeploymentEvent(spec agentproto.ApplicationSpec, action, status, releaseID, previousReleaseID, snapshotID, containerID, message string) agentproto.DeploymentEvent {
+	return agentproto.DeploymentEvent{
+		ID:                "evt_" + snapshotToken(),
+		ApplicationID:     spec.ID,
+		Action:            action,
+		Status:            status,
+		ReleaseID:         releaseID,
+		PreviousReleaseID: previousReleaseID,
+		SnapshotID:        snapshotID,
+		ConfigHash:        spec.ConfigHash,
+		ContainerID:       containerID,
+		Message:           message,
+		CreatedAt:         time.Now().UTC(),
+	}
+}
+
+func newReplacementEvent(spec agentproto.ApplicationSpec, previous dockerContainerInspect, action, status, releaseID, previousReleaseID, snapshotID, containerID, message string) agentproto.DeploymentEvent {
+	event := newDeploymentEvent(spec, action, status, releaseID, previousReleaseID, snapshotID, containerID, message)
+	event.PreviousConfigHash = previous.Config.Labels["io.microgarden.config-hash"]
+	return event
+}
+
+func (a *Agent) restorePreviousStatefulRuntime(ctx context.Context, spec agentproto.ApplicationSpec, snapshotID, stableName string, wasRunning bool) error {
+	if spec.RuntimeType != "container" {
+		return nil
+	}
+	if snapshotID != "" {
+		if _, err := a.restoreSnapshotData(spec.ID, snapshotID); err != nil {
+			return fmt.Errorf("restore pre-deploy snapshot: %w", err)
+		}
+	}
+	if wasRunning {
+		if err := a.docker.startContainer(ctx, stableName); err != nil {
+			return fmt.Errorf("restart previous runtime: %w", err)
+		}
+	}
+	return nil
+}
+
+func (a *Agent) recoverInterruptedHandoff(ctx context.Context, applicationID string) error {
+	stable := containerName(applicationID)
+	if _, err := a.docker.inspectContainer(ctx, stable); err == nil {
+		return nil
+	} else if !isDockerNotFound(err) {
+		return err
+	}
+	previous := previousContainerName(applicationID)
+	old, err := a.docker.inspectContainer(ctx, previous)
+	if err != nil {
+		if isDockerNotFound(err) {
+			return nil
+		}
+		return err
+	}
+	_ = a.docker.removeContainer(ctx, candidateContainerName(applicationID), true)
+	if err := a.docker.renameContainer(ctx, previous, stable); err != nil {
+		return err
+	}
+	if old.State.Running {
+		return nil
+	}
+	return nil
 }
 
 func (a *Agent) runtimeDefinition(spec agentproto.ApplicationSpec) (string, []string, []string, error) {
@@ -465,6 +775,9 @@ func (a *Agent) Status(ctx context.Context, applicationID string) (agentproto.Ru
 	status := a.inspectStatus(ctx, spec, true)
 	if previous, ok := a.statuses[applicationID]; ok {
 		status.Warnings = append([]string(nil), previous.Warnings...)
+		if status.Health == "unknown" || status.Health == "" {
+			status.Health = previous.Health
+		}
 		if status.Error == "runtime container is missing" && previous.Error != "" {
 			status.State = previous.State
 			status.Error = previous.Error
@@ -613,6 +926,12 @@ func validateSpec(spec agentproto.ApplicationSpec) error {
 			return err
 		}
 	}
+	if _, err := normalizeHealthPath(spec.HealthPath); err != nil {
+		return err
+	}
+	if spec.HealthTimeoutSeconds != 0 && (spec.HealthTimeoutSeconds < 2 || spec.HealthTimeoutSeconds > 120) {
+		return errors.New("health timeout must be between 2 and 120 seconds")
+	}
 	for _, domain := range spec.Domains {
 		if !validHostname(domain.Hostname) {
 			return fmt.Errorf("invalid application domain %q", domain.Hostname)
@@ -674,7 +993,7 @@ func assessDeclaredVolumes(volumes map[string]any, persistentPath string) ([]str
 	}
 	if len(unmanaged) > 0 {
 		message := fmt.Sprintf(
-			"container image declares additional unmanaged volume(s) %s; Microgarden v0.4.1 manages one persistent container path (%s) and will not create anonymous state volumes",
+			"container image declares additional unmanaged volume(s) %s; Microgarden v1.0 manages one persistent container path (%s) and will not create anonymous state volumes",
 			strings.Join(unmanaged, ", "),
 			persistentPath,
 		)
@@ -732,6 +1051,14 @@ func containerMatches(container dockerContainerInspect, spec agentproto.Applicat
 
 func containerName(applicationID string) string {
 	return "microgarden-" + strings.TrimPrefix(applicationID, "app_")
+}
+
+func candidateContainerName(applicationID string) string {
+	return containerName(applicationID) + "-candidate"
+}
+
+func previousContainerName(applicationID string) string {
+	return containerName(applicationID) + "-previous"
 }
 
 func networkName(applicationID string) string {

@@ -28,27 +28,47 @@ type SecretFileSpec struct {
 }
 
 type ApplicationSpec struct {
-	ID             string            `json:"id"`
-	Name           string            `json:"name"`
-	RuntimeType    string            `json:"runtime_type"`
-	DesiredState   string            `json:"desired_state"`
-	Visibility     string            `json:"visibility"`
-	PersistentPath string            `json:"persistent_path,omitempty"`
-	Release        *ReleaseSpec      `json:"release,omitempty"`
-	Domains        []DomainSpec      `json:"domains"`
-	Environment    []EnvironmentSpec `json:"environment,omitempty"`
-	SecretFiles    []SecretFileSpec  `json:"secret_files,omitempty"`
-	ConfigHash     string            `json:"config_hash,omitempty"`
+	ID                   string            `json:"id"`
+	Name                 string            `json:"name"`
+	RuntimeType          string            `json:"runtime_type"`
+	DesiredState         string            `json:"desired_state"`
+	Visibility           string            `json:"visibility"`
+	PersistentPath       string            `json:"persistent_path,omitempty"`
+	HealthPath           string            `json:"health_path,omitempty"`
+	HealthTimeoutSeconds int               `json:"health_timeout_seconds,omitempty"`
+	Release              *ReleaseSpec      `json:"release,omitempty"`
+	Domains              []DomainSpec      `json:"domains"`
+	Environment          []EnvironmentSpec `json:"environment,omitempty"`
+	SecretFiles          []SecretFileSpec  `json:"secret_files,omitempty"`
+	ConfigHash           string            `json:"config_hash,omitempty"`
 }
 
 type ReconcileRequest struct {
 	Applications []ApplicationSpec `json:"applications"`
+	KnownImages  []string          `json:"known_images,omitempty"`
+}
+
+type DeploymentEvent struct {
+	ID                 string    `json:"id"`
+	ApplicationID      string    `json:"application_id"`
+	Action             string    `json:"action"`
+	Status             string    `json:"status"`
+	ReleaseID          string    `json:"release_id,omitempty"`
+	PreviousReleaseID  string    `json:"previous_release_id,omitempty"`
+	SnapshotID         string    `json:"snapshot_id,omitempty"`
+	ConfigHash         string    `json:"config_hash,omitempty"`
+	PreviousConfigHash string    `json:"previous_config_hash,omitempty"`
+	ContainerID        string    `json:"container_id,omitempty"`
+	Message            string    `json:"message,omitempty"`
+	CreatedAt          time.Time `json:"created_at"`
 }
 
 type ReconcileResponse struct {
-	Statuses     []RuntimeStatus `json:"statuses"`
-	ReconciledAt time.Time       `json:"reconciled_at"`
-	RouteError   string          `json:"route_error,omitempty"`
+	Statuses     []RuntimeStatus   `json:"statuses"`
+	Events       []DeploymentEvent `json:"events,omitempty"`
+	ReconciledAt time.Time         `json:"reconciled_at"`
+	RouteError   string            `json:"route_error,omitempty"`
+	Cleanup      *CleanupReport    `json:"cleanup,omitempty"`
 }
 
 type RuntimeStatus struct {
@@ -76,10 +96,47 @@ type AgentHealth struct {
 	Applications  int       `json:"applications"`
 	Registries    []string  `json:"registries,omitempty"`
 	ReconciledAt  time.Time `json:"reconciled_at,omitempty"`
+	LastCleanupAt time.Time `json:"last_cleanup_at,omitempty"`
 	Error         string    `json:"error,omitempty"`
 }
 
 type LogsResponse struct {
 	ApplicationID string `json:"application_id"`
 	Logs          string `json:"logs"`
+}
+
+type SnapshotInfo struct {
+	ID            string    `json:"id"`
+	ApplicationID string    `json:"application_id"`
+	Reason        string    `json:"reason"`
+	ReleaseID     string    `json:"release_id,omitempty"`
+	ConfigHash    string    `json:"config_hash,omitempty"`
+	SizeBytes     int64     `json:"size_bytes"`
+	CreatedAt     time.Time `json:"created_at"`
+}
+
+type StorageInfo struct {
+	ApplicationID     string         `json:"application_id"`
+	ContainerPath     string         `json:"container_path,omitempty"`
+	HostPath          string         `json:"host_path,omitempty"`
+	DataBytes         int64          `json:"data_bytes"`
+	SnapshotBytes     int64          `json:"snapshot_bytes"`
+	SnapshotRetention int            `json:"snapshot_retention"`
+	Snapshots         []SnapshotInfo `json:"snapshots"`
+}
+
+type SnapshotRequest struct {
+	Reason string `json:"reason,omitempty"`
+}
+
+type CleanupRequest struct {
+	KnownImages []string `json:"known_images,omitempty"`
+}
+
+type CleanupReport struct {
+	RemovedContainers int       `json:"removed_containers"`
+	RemovedNetworks   int       `json:"removed_networks"`
+	RemovedImages     int       `json:"removed_images"`
+	RemovedSnapshots  int       `json:"removed_snapshots"`
+	CompletedAt       time.Time `json:"completed_at"`
 }

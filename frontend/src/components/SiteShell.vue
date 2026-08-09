@@ -16,6 +16,6 @@ async function logout() { await api('/api/logout', { method: 'POST' }); setUser(
       </nav>
     </header>
     <main><slot /></main>
-    <footer><span>microgarden v0.3</span><span>control plane · isolated runtime agent</span></footer>
+    <footer><span>microgarden v1.0</span><span>control plane · isolated runtime agent</span></footer>
   </div>
 </template>

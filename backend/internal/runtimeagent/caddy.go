@@ -79,7 +79,7 @@ func renderCaddyfile(adminSocket, siteAddress, managementUpstream string, specs 
 		switch {
 		case item.app.Visibility == "private":
 			buffer.WriteString("\trespond \"not found\" 404\n")
-		case item.app.DesiredState == "running" && status.State == "running":
+		case item.app.DesiredState == "running" && status.State == "running" && status.Health != "unhealthy":
 			fmt.Fprintf(&buffer, "\treverse_proxy %s:8080\n", containerName(item.app.ID))
 		default:
 			buffer.WriteString("\trespond \"application unavailable\" 503\n")

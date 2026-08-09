@@ -12,6 +12,8 @@ const form = reactive({
   visibility: 'public',
   primary_domain: '',
   persistent_path: '/data',
+  health_path: '/',
+  health_timeout_seconds: 30,
 })
 const error = ref('')
 const loading = ref(false)
@@ -49,6 +51,8 @@ async function submit() {
       <label>runtime<select v-model="form.runtime_type"><option value="static">static</option><option value="container">container</option></select></label>
       <label>visibility<select v-model="form.visibility"><option value="public">public</option><option value="unlisted">unlisted</option><option value="private">private</option></select></label>
       <label v-if="form.runtime_type === 'container'" class="full">persistent path<input v-model="form.persistent_path" placeholder="/data" required><small>Path inside the container that should survive replacement. Match an image-declared VOLUME when one exists.</small></label>
+      <label>health path<input v-model="form.health_path" placeholder="/healthz"><small>2xx/3xx passes; leave empty to disable HTTP health gating.</small></label>
+      <label>health timeout<input v-model.number="form.health_timeout_seconds" type="number" min="2" max="120"></label>
       <label class="full">description<textarea v-model="form.description" rows="5"></textarea></label>
       <div class="form-actions full"><button type="button" class="secondary" @click="navigate('/dashboard')">cancel</button><button :disabled="loading">{{ loading ? 'creating…' : 'create application' }}</button></div>
     </form>

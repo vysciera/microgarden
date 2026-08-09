@@ -31,7 +31,7 @@ import (
 var embeddedFrontend embed.FS
 
 var (
-	version = "0.4.1"
+	version = "1.0.0"
 	commit  = "unknown"
 )
 
@@ -208,7 +208,7 @@ func main() {
 
 func automaticRuntimeReconcile(ctx context.Context, logger *slog.Logger, server *httpapi.Server, interval time.Duration) {
 	reconcile := func() {
-		reconcileCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+		reconcileCtx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 		defer cancel()
 		result, err := server.ReconcileRuntime(reconcileCtx)
 		if err != nil {

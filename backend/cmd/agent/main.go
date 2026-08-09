@@ -16,7 +16,7 @@ import (
 	"microgarden/internal/runtimeagent"
 )
 
-var version = "0.4.1"
+var version = "1.0.0"
 
 func main() {
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
@@ -54,6 +54,8 @@ func main() {
 		MemoryLimitBytes:   int64Env("RUNTIME_MEMORY_BYTES", 512*1024*1024),
 		NanoCPUs:           int64Env("RUNTIME_NANO_CPUS", 1_000_000_000),
 		PidsLimit:          int64Env("RUNTIME_PIDS_LIMIT", 256),
+		SnapshotRetention:  intEnv("RUNTIME_SNAPSHOT_RETENTION", 5),
+		CleanupInterval:    durationEnv("RUNTIME_CLEANUP_INTERVAL", time.Hour),
 		Logger:             logger,
 		Version:            version,
 	})
@@ -115,6 +117,18 @@ func int64Env(name string, fallback int64) int64 {
 		return fallback
 	}
 	parsed, err := strconv.ParseInt(value, 10, 64)
+	if err != nil || parsed <= 0 {
+		return fallback
+	}
+	return parsed
+}
+
+func durationEnv(name string, fallback time.Duration) time.Duration {
+	value := strings.TrimSpace(os.Getenv(name))
+	if value == "" {
+		return fallback
+	}
+	parsed, err := time.ParseDuration(value)
 	if err != nil || parsed <= 0 {
 		return fallback
 	}

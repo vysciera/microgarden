@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"microgarden/internal/agentproto"
@@ -14,33 +15,30 @@ import (
 	"microgarden/internal/store"
 )
 
-func (s *Server) runtimeSpecs() ([]agentproto.ApplicationSpec, error) {
+func (s *Server) runtimeSpecs() ([]agentproto.ApplicationSpec, []string, error) {
 	applications, err := s.store.ListApplications()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	specs := make([]agentproto.ApplicationSpec, 0, len(applications))
+	knownImages := []string{}
 	for _, app := range applications {
 		domains, err := s.store.ListDomains(app.ID)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		releases, err := s.store.ListReleases(app.ID)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		configuration, err := s.store.ApplicationConfigValues(app.ID)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		spec := agentproto.ApplicationSpec{
-			ID:             app.ID,
-			Name:           app.Name,
-			RuntimeType:    app.RuntimeType,
-			DesiredState:   app.DesiredState,
-			Visibility:     app.Visibility,
-			PersistentPath: app.PersistentPath,
-			Domains:        make([]agentproto.DomainSpec, 0, len(domains)),
+			ID: app.ID, Name: app.Name, RuntimeType: app.RuntimeType, DesiredState: app.DesiredState, Visibility: app.Visibility,
+			PersistentPath: app.PersistentPath, HealthPath: app.HealthPath, HealthTimeoutSeconds: app.HealthTimeoutSeconds,
+			Domains: make([]agentproto.DomainSpec, 0, len(domains)),
 		}
 		for _, domain := range domains {
 			spec.Domains = append(spec.Domains, agentproto.DomainSpec{Hostname: domain.Hostname, Primary: domain.Primary, Enabled: domain.Enabled})
@@ -57,13 +55,14 @@ func (s *Server) runtimeSpecs() ([]agentproto.ApplicationSpec, error) {
 		}
 		for _, entry := range configuration {
 			value := entry.Value
+			hashValue := entry.Value
 			if entry.Kind == "secret" || entry.Kind == "secret_file" {
 				if s.config.SecretBox == nil {
-					return nil, errors.New("application secret encryption is not configured")
+					return nil, nil, errors.New("application secret encryption is not configured")
 				}
 				value, err = s.config.SecretBox.Decrypt(entry.Value)
 				if err != nil {
-					return nil, err
+					return nil, nil, err
 				}
 			}
 			if entry.Kind == "secret_file" {
@@ -71,33 +70,48 @@ func (s *Server) runtimeSpecs() ([]agentproto.ApplicationSpec, error) {
 			} else {
 				spec.Environment = append(spec.Environment, agentproto.EnvironmentSpec{Name: entry.Name, Value: value})
 			}
-			_, _ = hasher.Write([]byte(entry.Kind + "\x00" + entry.Name + "\x00" + value + "\x00"))
+			_, _ = hasher.Write([]byte(entry.Kind + "\x00" + entry.Name + "\x00" + hashValue + "\x00"))
 		}
 		spec.ConfigHash = hex.EncodeToString(hasher.Sum(nil))
 		for _, release := range releases {
+			if release.Kind == "container" && release.ImageRef != "" {
+				image := release.ImageRef
+				if release.Digest != "" && !strings.Contains(image, "@") {
+					image += "@" + release.Digest
+				}
+				knownImages = append(knownImages, image)
+			}
 			if release.Active {
 				spec.Release = &agentproto.ReleaseSpec{ID: release.ID, Kind: release.Kind, ImageRef: release.ImageRef, ArtifactPath: release.ArtifactPath, Digest: release.Digest, Version: release.Version}
-				break
 			}
 		}
 		specs = append(specs, spec)
 	}
-	return specs, nil
+	return specs, knownImages, nil
 }
 
 func (s *Server) ReconcileRuntime(ctx context.Context) (agentproto.ReconcileResponse, error) {
 	if s.agent == nil || !s.agent.Configured() {
 		return agentproto.ReconcileResponse{}, runtimeclient.ErrUnavailable
 	}
-	specs, err := s.runtimeSpecs()
+	specs, knownImages, err := s.runtimeSpecs()
 	if err != nil {
 		return agentproto.ReconcileResponse{}, err
 	}
-	return s.agent.Reconcile(ctx, specs)
+	result, err := s.agent.Reconcile(ctx, specs, knownImages)
+	if err != nil {
+		return result, err
+	}
+	for _, event := range result.Events {
+		if _, recordErr := s.store.RecordDeployment(store.DeploymentInput{ID: event.ID, ApplicationID: event.ApplicationID, Action: event.Action, Status: event.Status, ReleaseID: event.ReleaseID, PreviousReleaseID: event.PreviousReleaseID, SnapshotID: event.SnapshotID, ConfigHash: event.ConfigHash, PreviousConfigHash: event.PreviousConfigHash, ContainerID: event.ContainerID, Message: event.Message}); recordErr != nil {
+			s.config.Logger.Warn("record deployment event", "application", event.ApplicationID, "error", recordErr)
+		}
+	}
+	return result, nil
 }
 
 func (s *Server) reconcileAfterMutation(applicationID string) string {
-	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
 	result, err := s.ReconcileRuntime(ctx)
 	if err != nil {
@@ -156,9 +170,11 @@ func (s *Server) restartApplication(w http.ResponseWriter, r *http.Request, _ st
 	defer cancel()
 	status, err := s.agent.Restart(ctx, app.ID)
 	if err != nil {
+		_, _ = s.store.RecordDeployment(store.DeploymentInput{ApplicationID: app.ID, Action: "restart", Status: "failed", ReleaseID: app.ActiveReleaseID, Message: err.Error()})
 		writeError(w, http.StatusServiceUnavailable, err.Error())
 		return
 	}
+	_, _ = s.store.RecordDeployment(store.DeploymentInput{ApplicationID: app.ID, Action: "restart", Status: "success", ReleaseID: app.ActiveReleaseID, ContainerID: status.ContainerID, Message: "runtime restarted"})
 	writeJSON(w, http.StatusOK, map[string]any{"runtime": status})
 }
 

@@ -30,6 +30,10 @@ func NewHTTPServer(agent *Agent, logger *slog.Logger) *HTTPServer {
 	s.mux.HandleFunc("GET /v1/applications/{id}/status", s.status)
 	s.mux.HandleFunc("POST /v1/applications/{id}/restart", s.restart)
 	s.mux.HandleFunc("GET /v1/applications/{id}/logs", s.logs)
+	s.mux.HandleFunc("GET /v1/applications/{id}/storage", s.storage)
+	s.mux.HandleFunc("POST /v1/applications/{id}/snapshots", s.snapshot)
+	s.mux.HandleFunc("POST /v1/applications/{id}/snapshots/{snapshot}/restore", s.restoreSnapshot)
+	s.mux.HandleFunc("POST /v1/cleanup", s.cleanup)
 	return s
 }
 
@@ -50,9 +54,9 @@ func (s *HTTPServer) reconcile(w http.ResponseWriter, r *http.Request) {
 		writeAgentError(w, http.StatusBadRequest, err)
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Minute)
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Minute)
 	defer cancel()
-	result := s.agent.Reconcile(ctx, request.Applications)
+	result := s.agent.Reconcile(ctx, request.Applications, request.KnownImages)
 	writeAgentJSON(w, http.StatusOK, result)
 }
 
@@ -90,6 +94,55 @@ func (s *HTTPServer) logs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeAgentJSON(w, http.StatusOK, agentproto.LogsResponse{ApplicationID: r.PathValue("id"), Logs: value})
+}
+
+func (s *HTTPServer) storage(w http.ResponseWriter, r *http.Request) {
+	value, err := s.agent.Storage(r.PathValue("id"))
+	if err != nil {
+		writeAgentError(w, http.StatusNotFound, err)
+		return
+	}
+	writeAgentJSON(w, http.StatusOK, value)
+}
+
+func (s *HTTPServer) snapshot(w http.ResponseWriter, r *http.Request) {
+	var request agentproto.SnapshotRequest
+	if r.ContentLength != 0 {
+		if err := decodeAgentJSON(r, &request); err != nil {
+			writeAgentError(w, http.StatusBadRequest, err)
+			return
+		}
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Minute)
+	defer cancel()
+	value, err := s.agent.Snapshot(ctx, r.PathValue("id"), request.Reason)
+	if err != nil {
+		writeAgentError(w, http.StatusUnprocessableEntity, err)
+		return
+	}
+	writeAgentJSON(w, http.StatusCreated, value)
+}
+
+func (s *HTTPServer) restoreSnapshot(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Minute)
+	defer cancel()
+	value, err := s.agent.RestoreSnapshot(ctx, r.PathValue("id"), r.PathValue("snapshot"))
+	if err != nil {
+		writeAgentError(w, http.StatusUnprocessableEntity, err)
+		return
+	}
+	writeAgentJSON(w, http.StatusOK, value)
+}
+
+func (s *HTTPServer) cleanup(w http.ResponseWriter, r *http.Request) {
+	var request agentproto.CleanupRequest
+	if err := decodeAgentJSON(r, &request); err != nil {
+		writeAgentError(w, http.StatusBadRequest, err)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Minute)
+	defer cancel()
+	writeAgentJSON(w, http.StatusOK, s.agent.Cleanup(ctx, request.KnownImages))
 }
 
 func decodeAgentJSON(r *http.Request, target any) error {

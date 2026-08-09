@@ -1,7 +1,16 @@
-.PHONY: install dev dev-runtime dev-backend dev-frontend dev-agent check test build binary clean init-local compose-config compose-up compose-down deploy backup health verify-backup restore-backup
+.PHONY: install frontend-lock dev dev-runtime dev-backend dev-frontend dev-agent check test build binary clean init-local compose-config compose-up compose-down deploy backup health verify-backup restore-backup
 
 install:
 	cd frontend && if [ -f package-lock.json ]; then npm ci --no-audit --no-fund; else npm install --no-audit --no-fund; fi
+
+frontend-lock:
+	docker run --rm \
+		--user "$$(id -u):$$(id -g)" \
+		-e HOME=/tmp \
+		-v "$(CURDIR)/frontend:/src/frontend" \
+		-w /src/frontend \
+		node:24.16.0-alpine3.24 \
+		npm install --package-lock-only --ignore-scripts --no-audit --no-fund
 
 dev:
 	@set -e; \

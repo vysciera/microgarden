@@ -18,7 +18,9 @@ jobs:
           cache-dependency-path: backend/go.mod
       - uses: actions/setup-node@v4
         with:
-          node-version: '24'
+          node-version: '24.16.0'
+      - name: Pin npm
+        run: npm install --global npm@11.13.0
       - name: Native build dependencies
         run: sudo apt-get update && sudo apt-get install -y libsqlite3-dev
       - name: Backend validation

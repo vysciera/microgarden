@@ -16,6 +16,7 @@ build:
 	CGO_ENABLED=1 go build -trimpath -ldflags="-s -w" -o bin/microgarden ./cmd/server
 	CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o bin/microgarden-agent ./cmd/agent
 	CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o bin/microgarden-static ./cmd/staticserver
+	CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o bin/microgarden-probe ./cmd/probe
 
 clean:
 	rm -rf bin

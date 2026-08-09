@@ -45,7 +45,7 @@ func New(config Config, st *store.Store, sessions *auth.SessionManager) *Server 
 		config.Logger = slog.Default()
 	}
 	if config.Version == "" {
-		config.Version = "0.4.1"
+		config.Version = "1.0.0"
 	}
 	if config.Commit == "" {
 		config.Commit = "unknown"
@@ -71,11 +71,13 @@ func (s *Server) routes() {
 
 	s.mux.HandleFunc("GET /api/summary", s.requireUser(s.summary))
 	s.mux.HandleFunc("GET /api/runtime-agent", s.requireUser(s.runtimeAgentHealth))
+	s.mux.HandleFunc("POST /api/runtime-agent/cleanup", s.requireCSRF(s.requireUser(s.cleanupRuntime)))
 	s.mux.HandleFunc("GET /api/applications", s.requireUser(s.listApplications))
 	s.mux.HandleFunc("POST /api/applications", s.requireCSRF(s.requireUser(s.createApplication)))
 	s.mux.HandleFunc("GET /api/applications/{id}", s.requireUser(s.getApplication))
 	s.mux.HandleFunc("PUT /api/applications/{id}", s.requireCSRF(s.requireUser(s.updateApplication)))
 	s.mux.HandleFunc("DELETE /api/applications/{id}", s.requireCSRF(s.requireUser(s.deleteApplication)))
+	s.mux.HandleFunc("POST /api/applications/{id}/clone", s.requireCSRF(s.requireUser(s.cloneApplication)))
 	s.mux.HandleFunc("POST /api/applications/{id}/state", s.requireCSRF(s.requireUser(s.setApplicationState)))
 	s.mux.HandleFunc("GET /api/applications/{id}/runtime", s.requireUser(s.applicationRuntime))
 	s.mux.HandleFunc("POST /api/applications/{id}/restart", s.requireCSRF(s.requireUser(s.restartApplication)))
@@ -87,6 +89,13 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/applications/{id}/configuration", s.requireUser(s.listApplicationConfig))
 	s.mux.HandleFunc("POST /api/applications/{id}/configuration", s.requireCSRF(s.requireUser(s.upsertApplicationConfig)))
 	s.mux.HandleFunc("DELETE /api/applications/{id}/configuration/{config}", s.requireCSRF(s.requireUser(s.deleteApplicationConfig)))
+	s.mux.HandleFunc("POST /api/applications/{id}/configuration/import", s.requireCSRF(s.requireUser(s.importApplicationEnv)))
+	s.mux.HandleFunc("GET /api/applications/{id}/configuration/export", s.requireUser(s.exportApplicationEnv))
+	s.mux.HandleFunc("GET /api/applications/{id}/storage", s.requireUser(s.applicationStorage))
+	s.mux.HandleFunc("POST /api/applications/{id}/snapshots", s.requireCSRF(s.requireUser(s.createApplicationSnapshot)))
+	s.mux.HandleFunc("POST /api/applications/{id}/snapshots/{snapshot}/restore", s.requireCSRF(s.requireUser(s.restoreApplicationSnapshot)))
+	s.mux.HandleFunc("GET /api/applications/{id}/deployments", s.requireUser(s.listApplicationDeployments))
+	s.mux.HandleFunc("POST /api/applications/{id}/deployments/{deployment}/rollback", s.requireCSRF(s.requireUser(s.rollbackDeployment)))
 	s.mux.HandleFunc("GET /api/applications/{id}/releases", s.requireUser(s.listReleases))
 	s.mux.HandleFunc("POST /api/applications/{id}/releases", s.requireCSRF(s.requireUser(s.createRelease)))
 	s.mux.HandleFunc("POST /api/applications/{id}/releases/static", s.requireCSRF(s.requireUser(s.uploadStaticRelease)))

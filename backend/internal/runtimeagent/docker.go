@@ -507,3 +507,36 @@ func demuxDockerLogs(data []byte) string {
 	}
 	return output.String()
 }
+
+type dockerWaitResponse struct {
+	StatusCode int64 `json:"StatusCode"`
+	Error      *struct {
+		Message string `json:"Message"`
+	} `json:"Error"`
+}
+
+func (d *dockerClient) waitContainer(ctx context.Context, name string) (int64, error) {
+	query := url.Values{"condition": {"not-running"}}
+	var result dockerWaitResponse
+	if err := d.do(ctx, http.MethodPost, "/containers/"+url.PathEscape(name)+"/wait", query, nil, &result, true); err != nil {
+		return 0, err
+	}
+	if result.Error != nil && strings.TrimSpace(result.Error.Message) != "" {
+		return result.StatusCode, errors.New(result.Error.Message)
+	}
+	return result.StatusCode, nil
+}
+
+func (d *dockerClient) renameContainer(ctx context.Context, name, newName string) error {
+	query := url.Values{"name": {newName}}
+	return d.do(ctx, http.MethodPost, "/containers/"+url.PathEscape(name)+"/rename", query, nil, nil, true)
+}
+
+func (d *dockerClient) removeImage(ctx context.Context, image string) error {
+	query := url.Values{"force": {"false"}, "noprune": {"false"}}
+	err := d.do(ctx, http.MethodDelete, "/images/"+url.PathEscape(image), query, nil, nil, true)
+	if isDockerNotFound(err) {
+		return nil
+	}
+	return err
+}

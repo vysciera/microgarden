@@ -27,7 +27,10 @@ RUN CGO_ENABLED=1 go test ./... \
     -o /out/microgarden-agent ./cmd/agent \
  && CGO_ENABLED=0 go build -trimpath \
     -ldflags="-s -w" \
-    -o /out/microgarden-static ./cmd/staticserver
+    -o /out/microgarden-static ./cmd/staticserver \
+ && CGO_ENABLED=0 go build -trimpath \
+    -ldflags="-s -w" \
+    -o /out/microgarden-probe ./cmd/probe
 
 FROM ${RUNTIME_IMAGE}
 ARG VERSION=dev
@@ -46,6 +49,7 @@ RUN apk add --no-cache ca-certificates sqlite-libs tzdata \
 COPY --from=backend-build /out/microgarden /usr/local/bin/microgarden
 COPY --from=backend-build /out/microgarden-agent /usr/local/bin/microgarden-agent
 COPY --from=backend-build /out/microgarden-static /usr/local/bin/microgarden-static
+COPY --from=backend-build /out/microgarden-probe /usr/local/bin/microgarden-probe
 WORKDIR /app
 USER 10001:10001
 ENV ADDR=:8080 DATA_DIR=/srv/microgarden/control RELEASES_DIR=/srv/microgarden/releases APP_ENV=production COOKIE_SECURE=true LOG_FORMAT=json HOME=/tmp TMPDIR=/tmp

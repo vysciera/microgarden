@@ -8,6 +8,7 @@ const applications = ref([])
 const summary = ref(null)
 const runtimeAgent = ref({ status: 'unknown' })
 const error = ref('')
+const message = ref('')
 let timer = null
 
 async function load() {
@@ -28,6 +29,15 @@ async function refreshAgent() {
   }
 }
 
+
+async function cleanupRuntime() {
+  try {
+    const data = await api('/api/runtime-agent/cleanup', { method: 'POST' })
+    const report = data.cleanup || {}
+    message.value = `cleanup complete · ${report.removed_containers || 0} containers · ${report.removed_networks || 0} networks · ${report.removed_images || 0} images · ${report.removed_snapshots || 0} snapshots`
+    await refreshAgent()
+  } catch (caught) { error.value = caught.message }
+}
 onMounted(async () => {
   await load()
   timer = window.setInterval(refreshAgent, 5000)
@@ -39,9 +49,9 @@ onUnmounted(() => { if (timer) window.clearInterval(timer) })
   <section class="page">
     <header class="page-header">
       <div><p class="eyebrow">control plane</p><h1>applications</h1><p class="muted">Public works live on their own domains. Microgarden manages releases, runtime state, and routing.</p></div>
-      <button @click="navigate('/applications/new')">new application</button>
+      <div class="header-actions"><button class="secondary" @click="cleanupRuntime">cleanup runtime</button><button @click="navigate('/applications/new')">new application</button></div>
     </header>
-    <FlashMessage :message="error" kind="error" />
+    <FlashMessage :message="error" kind="error" /><FlashMessage :message="message" />
     <div v-if="summary" class="stats stats-five">
       <div><strong>{{ summary.applications }}</strong><span>applications</span></div>
       <div><strong>{{ summary.running }}</strong><span>desired running</span></div>
@@ -50,7 +60,7 @@ onUnmounted(() => { if (timer) window.clearInterval(timer) })
       <div><strong class="agent-state">{{ runtimeAgent.status }}</strong><span>runtime agent</span></div>
     </div>
     <p v-if="runtimeAgent.error" class="agent-error">{{ runtimeAgent.error }}</p>
-    <p v-else-if="runtimeAgent.registries?.length" class="agent-note">registry authentication · {{ runtimeAgent.registries.join(', ') }}</p>
+    <p v-else-if="runtimeAgent.registries?.length" class="agent-note">registry authentication · {{ runtimeAgent.registries.join(', ') }}<template v-if="runtimeAgent.last_cleanup_at"> · last cleanup {{ new Date(runtimeAgent.last_cleanup_at).toLocaleString() }}</template></p>
     <div v-if="applications.length" class="application-list">
       <a v-for="app in applications" :key="app.id" :href="`/applications/${app.id}`" class="application-row" @click="routeClick($event, `/applications/${app.id}`)">
         <div><span class="status-dot" :class="app.desired_state"></span><strong>{{ app.name }}</strong><small>{{ app.primary_domain }}</small></div>

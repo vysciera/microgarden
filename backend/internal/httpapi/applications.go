@@ -11,17 +11,19 @@ import (
 )
 
 type applicationPayload struct {
-	Name           string `json:"name"`
-	Slug           string `json:"slug"`
-	Description    string `json:"description"`
-	RuntimeType    string `json:"runtime_type"`
-	Visibility     string `json:"visibility"`
-	PrimaryDomain  string `json:"primary_domain"`
-	PersistentPath string `json:"persistent_path"`
+	Name                 string `json:"name"`
+	Slug                 string `json:"slug"`
+	Description          string `json:"description"`
+	RuntimeType          string `json:"runtime_type"`
+	Visibility           string `json:"visibility"`
+	PrimaryDomain        string `json:"primary_domain"`
+	PersistentPath       string `json:"persistent_path"`
+	HealthPath           string `json:"health_path"`
+	HealthTimeoutSeconds int    `json:"health_timeout_seconds"`
 }
 
 func applicationInput(p applicationPayload) store.ApplicationInput {
-	return store.ApplicationInput{Name: p.Name, Slug: p.Slug, Description: p.Description, RuntimeType: p.RuntimeType, Visibility: p.Visibility, PrimaryDomain: p.PrimaryDomain, PersistentPath: p.PersistentPath}
+	return store.ApplicationInput{Name: p.Name, Slug: p.Slug, Description: p.Description, RuntimeType: p.RuntimeType, Visibility: p.Visibility, PrimaryDomain: p.PrimaryDomain, PersistentPath: p.PersistentPath, HealthPath: p.HealthPath, HealthTimeoutSeconds: p.HealthTimeoutSeconds}
 }
 func (s *Server) summary(w http.ResponseWriter, r *http.Request, _ store.User) {
 	value, err := s.store.Summary()
@@ -57,18 +59,27 @@ func (s *Server) getApplication(w http.ResponseWriter, r *http.Request, _ store.
 	domains, _ := s.store.ListDomains(app.ID)
 	releases, _ := s.store.ListReleases(app.ID)
 	configuration, _ := s.store.ListApplicationConfig(app.ID)
+	deployments, _ := s.store.ListDeployments(app.ID, 50)
 	runtime := map[string]any{"application_id": app.ID, "state": "unknown"}
-	ctx, cancel := context.WithTimeout(r.Context(), 6*time.Second)
+	storage := map[string]any{"application_id": app.ID}
+	ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
 	defer cancel()
-	if status, err := s.agent.Status(ctx, app.ID); err == nil {
+	if status, statusErr := s.agent.Status(ctx, app.ID); statusErr == nil {
 		app.RuntimeStatus = status.State
-		writeJSON(w, http.StatusOK, map[string]any{"application": app, "domains": domains, "releases": releases, "configuration": configuration, "runtime": status})
-		return
+		runtime = map[string]any{"application_id": status.ApplicationID, "desired_state": status.DesiredState, "state": status.State, "health": status.Health, "container_id": status.ContainerID, "release_id": status.ReleaseID, "image": status.Image, "persistent_path": status.PersistentPath, "started_at": status.StartedAt, "restart_count": status.RestartCount, "memory_bytes": status.MemoryBytes, "cpu_percent": status.CPUPercent, "error": status.Error, "warnings": status.Warnings}
 	} else {
-		runtime["error"] = err.Error()
+		runtime["error"] = statusErr.Error()
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"application": app, "domains": domains, "releases": releases, "configuration": configuration, "runtime": runtime})
+	if app.RuntimeType == "container" {
+		if value, storageErr := s.agent.Storage(ctx, app.ID); storageErr == nil {
+			storage = map[string]any{"application_id": value.ApplicationID, "container_path": value.ContainerPath, "host_path": value.HostPath, "data_bytes": value.DataBytes, "snapshot_bytes": value.SnapshotBytes, "snapshot_retention": value.SnapshotRetention, "snapshots": value.Snapshots}
+		} else {
+			storage["error"] = storageErr.Error()
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"application": app, "domains": domains, "releases": releases, "configuration": configuration, "deployments": deployments, "runtime": runtime, "storage": storage})
 }
+
 func (s *Server) createApplication(w http.ResponseWriter, r *http.Request, _ store.User) {
 	var p applicationPayload
 	if err := decodeJSON(r, &p); err != nil {

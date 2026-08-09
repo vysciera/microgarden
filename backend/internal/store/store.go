@@ -28,7 +28,7 @@ var (
 
 var slugPattern = regexp.MustCompile(`^[a-z0-9]+(?:-[a-z0-9]+)*$`)
 
-const schemaVersion = 3
+const schemaVersion = 4
 
 type Store struct {
 	mu   sync.RWMutex
@@ -72,6 +72,8 @@ func (s *Store) migrate() error {
 			description TEXT NOT NULL DEFAULT '',
 			runtime_type TEXT NOT NULL CHECK(runtime_type IN ('static','container')),
 			persistent_path TEXT NOT NULL DEFAULT '/data',
+			health_path TEXT NOT NULL DEFAULT '',
+			health_timeout_seconds INTEGER NOT NULL DEFAULT 30,
 			desired_state TEXT NOT NULL CHECK(desired_state IN ('stopped','running')),
 			visibility TEXT NOT NULL CHECK(visibility IN ('public','unlisted','private')),
 			active_release_id TEXT,
@@ -113,6 +115,21 @@ func (s *Store) migrate() error {
 			UNIQUE(application_id, name)
 		)`,
 		`CREATE INDEX IF NOT EXISTS application_config_application_idx ON application_config(application_id, lower(name))`,
+		`CREATE TABLE IF NOT EXISTS deployment_events (
+			id TEXT PRIMARY KEY,
+			application_id TEXT NOT NULL REFERENCES applications(id) ON DELETE CASCADE,
+			action TEXT NOT NULL,
+			status TEXT NOT NULL,
+			release_id TEXT NOT NULL DEFAULT '',
+			previous_release_id TEXT NOT NULL DEFAULT '',
+			snapshot_id TEXT NOT NULL DEFAULT '',
+			config_hash TEXT NOT NULL DEFAULT '',
+			previous_config_hash TEXT NOT NULL DEFAULT '',
+			container_id TEXT NOT NULL DEFAULT '',
+			message TEXT NOT NULL DEFAULT '',
+			created_at TEXT NOT NULL
+		)`,
+		`CREATE INDEX IF NOT EXISTS deployment_events_application_created_idx ON deployment_events(application_id, created_at DESC)`,
 		`INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (1, CURRENT_TIMESTAMP)`,
 		`INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (2, CURRENT_TIMESTAMP)`,
 	}
@@ -126,6 +143,17 @@ func (s *Store) migrate() error {
 		return err
 	}
 	if _, err := s.db.exec(`INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (3, CURRENT_TIMESTAMP)`); err != nil {
+		return err
+	}
+	for _, statement := range []string{
+		`ALTER TABLE applications ADD COLUMN health_path TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE applications ADD COLUMN health_timeout_seconds INTEGER NOT NULL DEFAULT 30`,
+	} {
+		if _, err := s.db.exec(statement); err != nil && !strings.Contains(strings.ToLower(err.Error()), "duplicate column name") {
+			return err
+		}
+	}
+	if _, err := s.db.exec(`INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (4, CURRENT_TIMESTAMP)`); err != nil {
 		return err
 	}
 	return nil
@@ -215,6 +243,30 @@ func NormalizePersistentPath(value string) (string, error) {
 		}
 	}
 	return cleaned, nil
+}
+
+func NormalizeHealthPath(value string) (string, error) {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return "", nil
+	}
+	if !strings.HasPrefix(value, "/") || strings.ContainsAny(value, "\r\n\t") || len(value) > 240 {
+		return "", errors.New("health path must be empty or an absolute HTTP path beginning with /")
+	}
+	if strings.Contains(value, "://") {
+		return "", errors.New("health path must not contain a scheme or hostname")
+	}
+	return value, nil
+}
+
+func NormalizeHealthTimeout(value int) (int, error) {
+	if value == 0 {
+		return 30, nil
+	}
+	if value < 2 || value > 120 {
+		return 0, errors.New("health timeout must be between 2 and 120 seconds")
+	}
+	return value, nil
 }
 
 func validateRuntimeType(value string) bool { return value == "static" || value == "container" }
