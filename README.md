@@ -1,6 +1,6 @@
 # microgarden
 
-microgarden is a small, single-owner application hosting control plane derived from Flowerpress. The management interface is intended to live at a private administrative origin such as `apps.survanity.com`, while hosted applications use independent public hostnames such as `garden.neworigami.com`, `void.neworigami.com`, or another domain entirely.
+microgarden is a small, single-owner application hosting control plane derived from flowerpress. The management interface is intended to live at a private administrative origin such as `apps.survanity.com`, while hosted applications use independent public hostnames such as `garden.neworigami.com`, `void.neworigami.com`, or another domain entirely.
 
 Version 0.4.1 keeps the constrained runtime-agent model, private GHCR pulls, encrypted application configuration/secrets, management-domain wildcard handling, and the image-only public root. This storage-focused patch adds configurable persistent container paths and prevents image-declared Docker volumes from silently becoming unmanaged anonymous state volumes. The control plane remains available at `/login`, `/register`, `/dashboard`, and `/applications`.
 
