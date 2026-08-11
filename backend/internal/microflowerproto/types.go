@@ -1,4 +1,4 @@
-package agentproto
+package microflowerproto
 
 import "time"
 
@@ -44,8 +44,11 @@ type ApplicationSpec struct {
 }
 
 type ReconcileRequest struct {
-	Applications []ApplicationSpec `json:"applications"`
-	KnownImages  []string          `json:"known_images,omitempty"`
+	Applications        []ApplicationSpec `json:"applications"`
+	KnownImages         []string          `json:"known_images,omitempty"`
+	ManagementHostname  string            `json:"management_hostname,omitempty"`
+	TargetApplicationID string            `json:"target_application_id,omitempty"`
+	RestoreSnapshotID   string            `json:"restore_snapshot_id,omitempty"`
 }
 
 type DeploymentEvent struct {
@@ -94,6 +97,8 @@ type AgentHealth struct {
 	DockerVersion string    `json:"docker_version,omitempty"`
 	DockerAPI     string    `json:"docker_api,omitempty"`
 	Applications  int       `json:"applications"`
+	ActiveJobs    int       `json:"active_jobs"`
+	QueuedJobs    int       `json:"queued_jobs"`
 	Registries    []string  `json:"registries,omitempty"`
 	ReconciledAt  time.Time `json:"reconciled_at,omitempty"`
 	LastCleanupAt time.Time `json:"last_cleanup_at,omitempty"`
@@ -139,4 +144,47 @@ type CleanupReport struct {
 	RemovedImages     int       `json:"removed_images"`
 	RemovedSnapshots  int       `json:"removed_snapshots"`
 	CompletedAt       time.Time `json:"completed_at"`
+}
+
+type JobResult struct {
+	DeploymentEvents []DeploymentEvent `json:"deployment_events,omitempty"`
+	Runtime          *RuntimeStatus    `json:"runtime,omitempty"`
+	Snapshot         *SnapshotInfo     `json:"snapshot,omitempty"`
+	Cleanup          *CleanupReport    `json:"cleanup,omitempty"`
+	DataReset        *DataResetResult  `json:"data_reset,omitempty"`
+}
+
+type DataResetResult struct {
+	SnapshotID string `json:"snapshot_id,omitempty"`
+	Message    string `json:"message,omitempty"`
+}
+
+type Job struct {
+	ID              string     `json:"id"`
+	Kind            string     `json:"kind"`
+	ApplicationID   string     `json:"application_id,omitempty"`
+	ReleaseID       string     `json:"release_id,omitempty"`
+	Status          string     `json:"status"`
+	Stage           string     `json:"stage,omitempty"`
+	Message         string     `json:"message,omitempty"`
+	Error           string     `json:"error,omitempty"`
+	CancelRequested bool       `json:"cancel_requested"`
+	Heavy           bool       `json:"heavy"`
+	CreatedAt       time.Time  `json:"created_at"`
+	StartedAt       *time.Time `json:"started_at,omitempty"`
+	FinishedAt      *time.Time `json:"finished_at,omitempty"`
+	Result          *JobResult `json:"result,omitempty"`
+}
+
+type JobEvent struct {
+	ID        int64     `json:"id"`
+	JobID     string    `json:"job_id"`
+	CreatedAt time.Time `json:"created_at"`
+	Level     string    `json:"level"`
+	Stage     string    `json:"stage,omitempty"`
+	Message   string    `json:"message"`
+}
+
+type DataResetRequest struct {
+	SnapshotFirst bool `json:"snapshot_first"`
 }

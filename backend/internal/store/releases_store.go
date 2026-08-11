@@ -40,8 +40,20 @@ func (s *Store) CreateRelease(applicationID string, input ReleaseInput) (Release
 	if err != nil {
 		return Release{}, err
 	}
-	if app.RuntimeType == "container" && input.ImageRef == "" {
-		return Release{}, errors.New("container releases require image_ref")
+	if app.RuntimeType == "container" {
+		hasImage := input.ImageRef != ""
+		hasArtifact := input.ArtifactPath != ""
+		if hasImage == hasArtifact {
+			return Release{}, errors.New("container releases require exactly one source: image_ref or uploaded ZIP artifact")
+		}
+	}
+	if app.RuntimeType == "static" {
+		if input.ArtifactPath == "" {
+			return Release{}, errors.New("static releases require an uploaded ZIP artifact")
+		}
+		if input.ImageRef != "" {
+			return Release{}, errors.New("static releases may not use image_ref")
+		}
 	}
 	id := newID("rel_")
 	_, err = s.db.exec(`INSERT INTO releases(id,application_id,version,kind,image_ref,artifact_path,digest,notes,created_at) VALUES(?,?,?,?,?,?,?,?,?)`, id, applicationID, input.Version, app.RuntimeType, input.ImageRef, input.ArtifactPath, input.Digest, input.Notes, nowString())

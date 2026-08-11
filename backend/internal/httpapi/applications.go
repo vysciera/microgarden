@@ -31,16 +31,16 @@ func (s *Server) summary(w http.ResponseWriter, r *http.Request, _ store.User) {
 		s.internalError(w, err)
 		return
 	}
-	runtimeAgent := map[string]any{"status": "disconnected"}
+	microflower := map[string]any{"status": "disconnected"}
 	ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
 	defer cancel()
-	if health, err := s.agent.Health(ctx); err == nil {
-		writeJSON(w, http.StatusOK, map[string]any{"summary": value, "runtime_agent": health})
+	if health, err := s.microflower.Health(ctx); err == nil {
+		writeJSON(w, http.StatusOK, map[string]any{"summary": value, "microflower": health, "runtime_agent": health})
 		return
 	} else {
-		runtimeAgent["error"] = err.Error()
+		microflower["error"] = err.Error()
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"summary": value, "runtime_agent": runtimeAgent})
+	writeJSON(w, http.StatusOK, map[string]any{"summary": value, "microflower": microflower, "runtime_agent": microflower})
 }
 func (s *Server) listApplications(w http.ResponseWriter, _ *http.Request, _ store.User) {
 	items, err := s.store.ListApplications()
@@ -62,22 +62,31 @@ func (s *Server) getApplication(w http.ResponseWriter, r *http.Request, _ store.
 	deployments, _ := s.store.ListDeployments(app.ID, 50)
 	runtime := map[string]any{"application_id": app.ID, "state": "unknown"}
 	storage := map[string]any{"application_id": app.ID}
+	jobs := []any{}
 	ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
 	defer cancel()
-	if status, statusErr := s.agent.Status(ctx, app.ID); statusErr == nil {
+	if status, statusErr := s.microflower.Status(ctx, app.ID); statusErr == nil {
 		app.RuntimeStatus = status.State
 		runtime = map[string]any{"application_id": status.ApplicationID, "desired_state": status.DesiredState, "state": status.State, "health": status.Health, "container_id": status.ContainerID, "release_id": status.ReleaseID, "image": status.Image, "persistent_path": status.PersistentPath, "started_at": status.StartedAt, "restart_count": status.RestartCount, "memory_bytes": status.MemoryBytes, "cpu_percent": status.CPUPercent, "error": status.Error, "warnings": status.Warnings}
 	} else {
 		runtime["error"] = statusErr.Error()
 	}
 	if app.RuntimeType == "container" {
-		if value, storageErr := s.agent.Storage(ctx, app.ID); storageErr == nil {
+		if value, storageErr := s.microflower.Storage(ctx, app.ID); storageErr == nil {
 			storage = map[string]any{"application_id": value.ApplicationID, "container_path": value.ContainerPath, "host_path": value.HostPath, "data_bytes": value.DataBytes, "snapshot_bytes": value.SnapshotBytes, "snapshot_retention": value.SnapshotRetention, "snapshots": value.Snapshots}
 		} else {
 			storage["error"] = storageErr.Error()
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"application": app, "domains": domains, "releases": releases, "configuration": configuration, "deployments": deployments, "runtime": runtime, "storage": storage})
+	if items, jobsErr := s.microflower.Jobs(ctx, app.ID, 50); jobsErr == nil {
+		s.recordMicroflowerJobResults(items)
+		jobs = make([]any, 0, len(items))
+		for _, item := range items {
+			jobs = append(jobs, item)
+		}
+		deployments, _ = s.store.ListDeployments(app.ID, 50)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"application": app, "domains": domains, "releases": releases, "configuration": configuration, "deployments": deployments, "runtime": runtime, "storage": storage, "jobs": jobs})
 }
 
 func (s *Server) createApplication(w http.ResponseWriter, r *http.Request, _ store.User) {
@@ -190,11 +199,10 @@ func (s *Server) deleteDomain(w http.ResponseWriter, r *http.Request, _ store.Us
 }
 
 type releasePayload struct {
-	Version      string `json:"version"`
-	ImageRef     string `json:"image_ref"`
-	ArtifactPath string `json:"artifact_path"`
-	Digest       string `json:"digest"`
-	Notes        string `json:"notes"`
+	Version  string `json:"version"`
+	ImageRef string `json:"image_ref"`
+	Digest   string `json:"digest"`
+	Notes    string `json:"notes"`
 }
 
 func (s *Server) listReleases(w http.ResponseWriter, r *http.Request, _ store.User) {
@@ -220,7 +228,7 @@ func (s *Server) createRelease(w http.ResponseWriter, r *http.Request, _ store.U
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	item, err := s.store.CreateRelease(app.ID, store.ReleaseInput{Version: p.Version, ImageRef: p.ImageRef, ArtifactPath: p.ArtifactPath, Digest: p.Digest, Notes: p.Notes})
+	item, err := s.store.CreateRelease(app.ID, store.ReleaseInput{Version: p.Version, ImageRef: p.ImageRef, Digest: p.Digest, Notes: p.Notes})
 	if err != nil {
 		handleStoreError(w, err)
 		return
@@ -245,9 +253,9 @@ func (s *Server) deleteRelease(w http.ResponseWriter, r *http.Request, _ store.U
 		handleStoreError(w, err)
 		return
 	}
-	if item.Kind == "static" && item.ArtifactPath != "" {
-		if err := s.removeStaticReleaseArtifact(item.ApplicationID, item.ArtifactPath); err != nil {
-			s.config.Logger.Warn("remove static release artifact", "release", item.ID, "error", err)
+	if item.ArtifactPath != "" {
+		if err := s.removeReleaseArtifact(item.ApplicationID, item.ArtifactPath); err != nil {
+			s.config.Logger.Warn("remove release artifact", "release", item.ID, "error", err)
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"message": "release deleted"})

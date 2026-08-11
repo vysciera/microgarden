@@ -23,14 +23,14 @@ func (s *Server) ready(w http.ResponseWriter, _ *http.Request) {
 	name := file.Name()
 	_ = file.Close()
 	_ = os.Remove(name)
-	runtimeAgent := map[string]any{"status": "disconnected"}
+	microflower := map[string]any{"status": "disconnected"}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
-	if health, err := s.agent.Health(ctx); err == nil {
-		writeJSON(w, http.StatusOK, map[string]any{"status": "ready", "schema_version": s.store.SchemaVersion(), "runtime_agent": health})
+	if health, err := s.microflower.Health(ctx); err == nil {
+		writeJSON(w, http.StatusOK, map[string]any{"status": "ready", "schema_version": s.store.SchemaVersion(), "microflower": health, "runtime_agent": health})
 		return
 	} else {
-		runtimeAgent["error"] = err.Error()
+		microflower["error"] = err.Error()
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"status": "ready", "schema_version": s.store.SchemaVersion(), "runtime_agent": runtimeAgent})
+	writeJSON(w, http.StatusOK, map[string]any{"status": "ready", "schema_version": s.store.SchemaVersion(), "microflower": microflower, "runtime_agent": microflower})
 }

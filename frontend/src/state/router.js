@@ -17,3 +17,8 @@ export function applicationID(path) {
   const match = path.match(/^\/applications\/([^/]+)\/?$/)
   return match && match[1] !== 'new' ? decodeURIComponent(match[1]) : null
 }
+
+export function infrastructureStackID(path) {
+  const match = path.match(/^\/infrastructure\/stacks\/([^/]+)\/?$/)
+  return match ? decodeURIComponent(match[1]) : null
+}

@@ -2,7 +2,10 @@
 set -eu
 
 fail() { echo "error: $*" >&2; exit 1; }
+PROJECT_ROOT=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)
+cd "$PROJECT_ROOT"
 
+[ "$(id -u)" -eq 0 ] || fail "run with sudo: sudo ./deploy.sh"
 [ -f .env ] || fail "missing .env; copy .env.example and set production values"
 set -a
 # shellcheck disable=SC1091
@@ -13,43 +16,41 @@ set +a
 case "${BASE_URL:-}" in https://*) ;; *) fail "BASE_URL must be an HTTPS origin" ;; esac
 [ "${APP_IMAGE:-}" != "" ] || fail "APP_IMAGE must reference a published version or image digest"
 case "$APP_IMAGE" in *:latest|latest) fail "APP_IMAGE must not use the mutable latest tag" ;; esac
-session_secret=${SESSION_SECRET:-}
-setup_token=${SETUP_TOKEN:-}
-[ "${#session_secret}" -ge 32 ] || fail "SESSION_SECRET must contain at least 32 characters"
-if [ -n "$setup_token" ] && [ "${#setup_token}" -lt 24 ]; then fail "SETUP_TOKEN must contain at least 24 characters when configured"; fi
+[ "${#SESSION_SECRET}" -ge 32 ] || fail "SESSION_SECRET must contain at least 32 characters"
+if [ -n "${SETUP_TOKEN:-}" ] && [ "${#SETUP_TOKEN}" -lt 24 ]; then fail "SETUP_TOKEN must contain at least 24 characters when configured"; fi
 
-data_root=${MICROGARDEN_DATA_DIR:-/srv/microgarden}
-case "$data_root" in /*) ;; *) fail "MICROGARDEN_DATA_DIR must be an absolute host path" ;; esac
+command -v docker >/dev/null 2>&1 || fail "docker is required"
+docker compose version >/dev/null 2>&1 || fail "docker compose plugin is required"
+command -v curl >/dev/null 2>&1 || fail "curl is required"
+
+microflower_socket=${MICROFLOWER_SOCKET:-/run/microflower/microflower.sock}
+[ -S "$microflower_socket" ] || fail "Microflower socket unavailable at $microflower_socket; install/start Microflower first"
+curl --fail --silent --show-error --max-time 5 --unix-socket "$microflower_socket" http://microflower/v1/health >/dev/null || fail "Microflower health check failed"
+docker network inspect microgarden-proxy >/dev/null 2>&1 || fail "missing microgarden-proxy network; run Microflower bootstrap first"
+
+data_root=${MICROGARDEN_DATA_DIR:-/srv/nvme/apps/microgarden}
+stack_root=${MICROGARDEN_STACK_DIR:-/srv/nvme/apps/_system/microgarden}
+case "$data_root:$stack_root" in /*:/*) ;; *) fail "data and stack roots must be absolute" ;; esac
 for dir in "$data_root/control" "$data_root/control/backups" "$data_root/releases" "$data_root/applications"; do
   [ -d "$dir" ] || fail "missing $dir; run: sudo ./ops/init-host.sh $data_root"
 done
+[ -s ./secrets/env_key ] || fail "missing secrets/env_key; run sudo ./ops/init-host.sh $data_root"
 
-ghcr_token_file=${GHCR_TOKEN_FILE:-./secrets/ghcr_token}
-[ -f "$ghcr_token_file" ] || fail "missing $ghcr_token_file; run init-host or create the agent credential file"
-if [ -n "${GHCR_USERNAME:-}" ]; then
-  [ -s "$ghcr_token_file" ] || fail "GHCR_USERNAME is configured but $ghcr_token_file is empty"
-fi
+mode=$(stat -c '%a' .env 2>/dev/null || stat -f '%Lp' .env 2>/dev/null || true)
+case "$mode" in 600|400) ;; *) fail ".env permissions must be 600 or 400 (currently ${mode:-unknown})" ;; esac
 
-if command -v stat >/dev/null 2>&1; then
-  mode=$(stat -c '%a' .env 2>/dev/null || stat -f '%Lp' .env 2>/dev/null || true)
-  case "$mode" in 600|400) ;; *) fail ".env permissions must be 600 or 400 (currently ${mode:-unknown})" ;; esac
-  control_owner=$(stat -c '%u:%g' "$data_root/control" 2>/dev/null || true)
-  releases_owner=$(stat -c '%u:%g' "$data_root/releases" 2>/dev/null || true)
-  [ "$control_owner" = "10001:10001" ] || fail "$data_root/control must be owned by 10001:10001"
-  [ "$releases_owner" = "10001:10001" ] || fail "$data_root/releases must be owned by 10001:10001"
-  token_mode=$(stat -c '%a' "$ghcr_token_file" 2>/dev/null || stat -f '%Lp' "$ghcr_token_file" 2>/dev/null || true)
-  case "$token_mode" in 600|400) ;; *) fail "$ghcr_token_file permissions must be 600 or 400 (currently ${token_mode:-unknown})" ;; esac
-fi
+install -d -o root -g root -m 0755 "$stack_root"
+install -d -o root -g root -m 0700 "$stack_root/secrets"
+install -o root -g root -m 0644 compose.yaml "$stack_root/compose.yaml"
+install -o root -g root -m 0600 .env "$stack_root/.env"
+install -o root -g 10001 -m 0640 ./secrets/env_key "$stack_root/secrets/env_key"
 
-[ -S /var/run/docker.sock ] || fail "/var/run/docker.sock is required by the isolated runtime-agent service"
-command -v docker >/dev/null 2>&1 || fail "docker is required"
-docker compose version >/dev/null 2>&1 || fail "docker compose is required"
-command -v curl >/dev/null 2>&1 || fail "curl is required for the public smoke test"
-docker compose config --quiet
+compose() { docker compose --project-directory "$stack_root" --env-file "$stack_root/.env" -f "$stack_root/compose.yaml" "$@"; }
+compose config --quiet
 
 previous_image=""
 rollback_tag=""
-app_container=$(docker compose ps -q app 2>/dev/null || true)
+app_container=$(compose ps -q app 2>/dev/null || true)
 if [ -n "$app_container" ]; then
   previous_image_id=$(docker inspect --format='{{.Image}}' "$app_container" 2>/dev/null || true)
   if [ -n "$previous_image_id" ]; then
@@ -58,13 +59,13 @@ if [ -n "$app_container" ]; then
     previous_image="$rollback_tag"
   fi
 fi
-cleanup() { if [ -n "$rollback_tag" ]; then docker image rm "$rollback_tag" >/dev/null 2>&1 || true; fi; }
+cleanup() { [ -z "$rollback_tag" ] || docker image rm "$rollback_tag" >/dev/null 2>&1 || true; }
 trap cleanup EXIT
 
 wait_for_health() {
   tries=0
   while [ "$tries" -lt 40 ]; do
-    container=$(docker compose ps -q app 2>/dev/null || true)
+    container=$(compose ps -q app 2>/dev/null || true)
     status=$(docker inspect --format='{{if .State.Health}}{{.State.Health.Status}}{{else}}starting{{end}}' "$container" 2>/dev/null || true)
     [ "$status" = healthy ] && return 0
     [ "$status" = unhealthy ] && return 1
@@ -72,51 +73,45 @@ wait_for_health() {
   done
   return 1
 }
-
 rollback() {
   if [ -n "$previous_image" ]; then
     echo "deployment failed; restoring $previous_image" >&2
-    APP_IMAGE="$previous_image" docker compose up -d --pull never --no-deps --force-recreate app agent
+    APP_IMAGE="$previous_image" compose up -d --pull never --no-deps --force-recreate app || true
     wait_for_health || true
-    APP_IMAGE="$previous_image" docker compose up -d --pull never caddy
   else
     echo "deployment failed and no previous image is available" >&2
   fi
 }
 
-if [ -n "$app_container" ] && docker compose ps --status running app 2>/dev/null | grep -q app; then
-  echo "creating pre-upgrade database snapshot..."
-  docker compose exec -T app microgarden backup /srv/microgarden/control/backups
+if [ -n "$app_container" ] && compose ps --status running app 2>/dev/null | grep -q app; then
+  echo "creating pre-upgrade Microgarden database snapshot..."
+  compose exec -T app microgarden backup /srv/microgarden/control/backups
 fi
 
-echo "pulling $APP_IMAGE..."
-docker compose pull app agent caddy
-
-echo "validating proxy bootstrap configuration..."
-docker compose run --rm --no-deps caddy caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
+if [ "${APP_PULL_POLICY:-always}" = "never" ]; then
+  echo "using local image $APP_IMAGE..."
+  docker image inspect "$APP_IMAGE" >/dev/null 2>&1 || fail "local image $APP_IMAGE does not exist"
+  # Compose can retain a stale image ID after rebuilding a local tag.
+  docker rm -f microgarden >/dev/null 2>&1 || true
+else
+  echo "pulling $APP_IMAGE..."
+  compose pull app
+fi
 
 echo "starting Microgarden control plane..."
-docker compose up -d --no-deps --force-recreate app
-if ! wait_for_health; then docker compose logs app >&2 || true; rollback; exit 1; fi
-if ! docker compose exec -T app wget -q -O - http://127.0.0.1:8080/api/readyz >/dev/null; then echo "deep readiness check failed" >&2; rollback; exit 1; fi
-
-echo "starting Caddy and runtime agent..."
-docker compose up -d caddy agent
-tries=0
-while [ "$tries" -lt 20 ]; do
-  if docker compose exec -T app sh -c 'test -S /run/microgarden/agent.sock' >/dev/null 2>&1; then break; fi
-  tries=$((tries + 1)); sleep 1
-done
-if ! docker compose exec -T app sh -c 'test -S /run/microgarden/agent.sock' >/dev/null 2>&1; then
-  docker compose logs agent >&2 || true
-  rollback
-  exit 1
+compose up -d --no-deps --force-recreate app
+if ! wait_for_health; then compose logs app >&2 || true; rollback; exit 1; fi
+if ! compose exec -T app wget -q -O - http://127.0.0.1:8080/api/readyz >/dev/null; then
+  echo "deep readiness check failed" >&2; rollback; exit 1
 fi
 
+# Microgarden reconciles immediately at startup; that causes Microflower to write and
+# atomically load the management/application routes into the shared Caddy instance.
 tries=0
 while [ "$tries" -lt 20 ]; do
   if curl --fail --silent --show-error --max-time 10 "${BASE_URL%/}/api/healthz" >/dev/null; then
     echo "microgarden is ready: $APP_IMAGE"
+    echo "managed stack: $stack_root"
     exit 0
   fi
   tries=$((tries + 1)); sleep 3

@@ -10,34 +10,34 @@ import (
 	"time"
 
 	"microgarden/internal/auth"
-	"microgarden/internal/runtimeclient"
+	"microgarden/internal/microflowerclient"
 	"microgarden/internal/secretbox"
 	"microgarden/internal/store"
 )
 
 type Config struct {
-	SetupToken  string
-	AppEnv      string
-	DataDir     string
-	ReleaseDir  string
-	BaseURL     string
-	SiteAddress string
-	Logger      *slog.Logger
-	StaticFS    fs.FS
-	Version     string
-	Commit      string
-	AgentSocket string
-	SecretBox   *secretbox.Box
+	SetupToken        string
+	AppEnv            string
+	DataDir           string
+	ReleaseDir        string
+	BaseURL           string
+	SiteAddress       string
+	Logger            *slog.Logger
+	StaticFS          fs.FS
+	Version           string
+	Commit            string
+	MicroflowerSocket string
+	SecretBox         *secretbox.Box
 }
 
 type Server struct {
-	config    Config
-	store     *store.Store
-	sessions  *auth.SessionManager
-	mux       *http.ServeMux
-	startedAt time.Time
-	limiter   *rateLimiter
-	agent     *runtimeclient.Client
+	config      Config
+	store       *store.Store
+	sessions    *auth.SessionManager
+	mux         *http.ServeMux
+	startedAt   time.Time
+	limiter     *rateLimiter
+	microflower *microflowerclient.Client
 }
 
 func New(config Config, st *store.Store, sessions *auth.SessionManager) *Server {
@@ -50,7 +50,7 @@ func New(config Config, st *store.Store, sessions *auth.SessionManager) *Server 
 	if config.Commit == "" {
 		config.Commit = "unknown"
 	}
-	s := &Server{config: config, store: st, sessions: sessions, mux: http.NewServeMux(), startedAt: time.Now().UTC(), limiter: newRateLimiter(), agent: runtimeclient.New(config.AgentSocket)}
+	s := &Server{config: config, store: st, sessions: sessions, mux: http.NewServeMux(), startedAt: time.Now().UTC(), limiter: newRateLimiter(), microflower: microflowerclient.New(config.MicroflowerSocket)}
 	s.routes()
 	return s
 }
@@ -70,8 +70,20 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/password-reset", s.rateLimit("password-reset", 4, 15*time.Minute, s.requireCSRF(s.passwordReset)))
 
 	s.mux.HandleFunc("GET /api/summary", s.requireUser(s.summary))
+	s.mux.HandleFunc("GET /api/microflower", s.requireUser(s.microflowerHealth))
+	s.mux.HandleFunc("POST /api/microflower/cleanup", s.requireCSRF(s.requireUser(s.cleanupRuntime)))
+	// v1.0 compatibility aliases; remove after all deployed clients use /api/microflower.
 	s.mux.HandleFunc("GET /api/runtime-agent", s.requireUser(s.runtimeAgentHealth))
 	s.mux.HandleFunc("POST /api/runtime-agent/cleanup", s.requireCSRF(s.requireUser(s.cleanupRuntime)))
+	s.mux.HandleFunc("GET /api/infrastructure/stacks", s.requireUser(s.listInfrastructureStacks))
+	s.mux.HandleFunc("POST /api/infrastructure/stacks", s.requireCSRF(s.requireUser(s.createInfrastructureStack)))
+	s.mux.HandleFunc("GET /api/infrastructure/stacks/{id}", s.requireUser(s.getInfrastructureStack))
+	s.mux.HandleFunc("PUT /api/infrastructure/stacks/{id}/compose", s.requireCSRF(s.requireUser(s.saveInfrastructureCompose)))
+	s.mux.HandleFunc("POST /api/infrastructure/stacks/{id}/{action}", s.requireCSRF(s.requireUser(s.infrastructureStackAction)))
+	s.mux.HandleFunc("GET /api/infrastructure/stacks/{id}/logs", s.requireUser(s.infrastructureStackLogs))
+	s.mux.HandleFunc("GET /api/infrastructure/caddy", s.requireUser(s.infrastructureCaddy))
+	s.mux.HandleFunc("PUT /api/infrastructure/caddy", s.requireCSRF(s.requireUser(s.saveInfrastructureCaddy)))
+	s.mux.HandleFunc("POST /api/infrastructure/caddy/reload", s.requireCSRF(s.requireUser(s.reloadInfrastructureCaddy)))
 	s.mux.HandleFunc("GET /api/applications", s.requireUser(s.listApplications))
 	s.mux.HandleFunc("POST /api/applications", s.requireCSRF(s.requireUser(s.createApplication)))
 	s.mux.HandleFunc("GET /api/applications/{id}", s.requireUser(s.getApplication))
@@ -82,6 +94,12 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/applications/{id}/runtime", s.requireUser(s.applicationRuntime))
 	s.mux.HandleFunc("POST /api/applications/{id}/restart", s.requireCSRF(s.requireUser(s.restartApplication)))
 	s.mux.HandleFunc("GET /api/applications/{id}/logs", s.requireUser(s.applicationLogs))
+	s.mux.HandleFunc("GET /api/applications/{id}/jobs", s.requireUser(s.applicationJobs))
+	s.mux.HandleFunc("POST /api/applications/{id}/data/reset", s.requireCSRF(s.requireUser(s.resetApplicationData)))
+	s.mux.HandleFunc("GET /api/jobs", s.requireUser(s.microflowerJobs))
+	s.mux.HandleFunc("GET /api/jobs/{job}", s.requireUser(s.microflowerJob))
+	s.mux.HandleFunc("GET /api/jobs/{job}/events", s.requireUser(s.microflowerJobEvents))
+	s.mux.HandleFunc("POST /api/jobs/{job}/cancel", s.requireCSRF(s.requireUser(s.cancelMicroflowerJob)))
 	s.mux.HandleFunc("GET /api/applications/{id}/domains", s.requireUser(s.listDomains))
 	s.mux.HandleFunc("POST /api/applications/{id}/domains", s.requireCSRF(s.requireUser(s.addDomain)))
 	s.mux.HandleFunc("PUT /api/applications/{id}/domains/{domain}/primary", s.requireCSRF(s.requireUser(s.setPrimaryDomain)))
@@ -99,6 +117,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/applications/{id}/releases", s.requireUser(s.listReleases))
 	s.mux.HandleFunc("POST /api/applications/{id}/releases", s.requireCSRF(s.requireUser(s.createRelease)))
 	s.mux.HandleFunc("POST /api/applications/{id}/releases/static", s.requireCSRF(s.requireUser(s.uploadStaticRelease)))
+	s.mux.HandleFunc("POST /api/applications/{id}/releases/container", s.requireCSRF(s.requireUser(s.uploadContainerRelease)))
 	s.mux.HandleFunc("PUT /api/applications/{id}/releases/{release}/activate", s.requireCSRF(s.requireUser(s.activateRelease)))
 	s.mux.HandleFunc("DELETE /api/applications/{id}/releases/{release}", s.requireCSRF(s.requireUser(s.deleteRelease)))
 
@@ -116,7 +135,7 @@ func (s *Server) serveSPA(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path == "/" {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Header().Set("Cache-Control", "no-store")
-		_, _ = w.Write([]byte(`<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>microgarden</title><style>html,body{margin:0;width:100%;height:100%;background:#fff}body{display:grid;place-items:center}.o{display:grid;justify-items:center;gap:12px;font:16px "Courier New",Courier,monospace;color:#111}.o img{display:block;width:auto;height:auto}</style></head><body><div class="o"><img src="/him.png" alt=""><div>yeah?</div></div></body></html>`))
+		_, _ = w.Write([]byte(`<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>microgarden</title><link rel="icon" href="/microgarden-favicon.jpg" type="image/jpeg"><link rel="alternate icon" href="/favicon.ico"><style>html,body{margin:0;width:100%;height:100%;background:#fff}body{display:grid;place-items:center}.o{display:grid;justify-items:center;gap:12px;font:16px "Courier New",Courier,monospace;color:#111}.o img{display:block;width:auto;height:auto}</style></head><body><div class="o"><img src="/him.png" alt=""><div>yeah?</div></div></body></html>`))
 		return
 	}
 	if r.URL.Path == "/him.png" {

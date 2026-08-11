@@ -27,7 +27,7 @@ func (s *Server) applicationStorage(w http.ResponseWriter, r *http.Request, _ st
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
-	value, err := s.agent.Storage(ctx, app.ID)
+	value, err := s.microflower.Storage(ctx, app.ID)
 	if err != nil {
 		writeError(w, http.StatusServiceUnavailable, err.Error())
 		return
@@ -45,15 +45,14 @@ func (s *Server) createApplicationSnapshot(w http.ResponseWriter, r *http.Reques
 		writeError(w, http.StatusConflict, "snapshots are available only for container applications")
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Minute)
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
-	item, err := s.agent.Snapshot(ctx, app.ID, "manual")
+	job, err := s.microflower.Snapshot(ctx, app.ID, "manual")
 	if err != nil {
 		writeError(w, http.StatusServiceUnavailable, err.Error())
 		return
 	}
-	_, _ = s.store.RecordDeployment(store.DeploymentInput{ApplicationID: app.ID, Action: "snapshot", Status: "success", ReleaseID: app.ActiveReleaseID, SnapshotID: item.ID, Message: "manual data snapshot created"})
-	writeJSON(w, http.StatusCreated, map[string]any{"snapshot": item})
+	writeJSON(w, http.StatusAccepted, map[string]any{"job": job})
 }
 
 func (s *Server) restoreApplicationSnapshot(w http.ResponseWriter, r *http.Request, _ store.User) {
@@ -66,15 +65,45 @@ func (s *Server) restoreApplicationSnapshot(w http.ResponseWriter, r *http.Reque
 		writeError(w, http.StatusConflict, "stop the application before restoring a data snapshot")
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Minute)
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
-	item, err := s.agent.RestoreSnapshot(ctx, app.ID, r.PathValue("snapshot"))
+	job, err := s.microflower.RestoreSnapshot(ctx, app.ID, r.PathValue("snapshot"))
 	if err != nil {
 		writeError(w, http.StatusUnprocessableEntity, err.Error())
 		return
 	}
-	_, _ = s.store.RecordDeployment(store.DeploymentInput{ApplicationID: app.ID, Action: "restore", Status: "success", ReleaseID: app.ActiveReleaseID, SnapshotID: item.ID, Message: "data snapshot restored"})
-	writeJSON(w, http.StatusOK, map[string]any{"snapshot": item})
+	writeJSON(w, http.StatusAccepted, map[string]any{"job": job})
+}
+
+type resetDataPayload struct {
+	SnapshotFirst bool `json:"snapshot_first"`
+}
+
+func (s *Server) resetApplicationData(w http.ResponseWriter, r *http.Request, _ store.User) {
+	app, err := s.store.ApplicationByID(r.PathValue("id"))
+	if err != nil {
+		handleStoreError(w, err)
+		return
+	}
+	if app.RuntimeType != "container" {
+		writeError(w, http.StatusConflict, "data reset is available only for container applications")
+		return
+	}
+	var payload resetDataPayload
+	if r.ContentLength != 0 {
+		if err := decodeJSON(r, &payload); err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	defer cancel()
+	job, err := s.microflower.ResetData(ctx, app.ID, payload.SnapshotFirst)
+	if err != nil {
+		writeError(w, http.StatusServiceUnavailable, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusAccepted, map[string]any{"job": job})
 }
 
 func (s *Server) listApplicationDeployments(w http.ResponseWriter, r *http.Request, _ store.User) {
@@ -116,49 +145,36 @@ func (s *Server) rollbackDeployment(w http.ResponseWriter, r *http.Request, _ st
 			return
 		}
 	}
-	wasRunning := app.DesiredState == "running"
-	if _, err := s.store.SetDesiredState(app.ID, "stopped"); err != nil {
-		handleStoreError(w, err)
-		return
-	}
-	if runtimeErr := s.reconcileAfterMutation(app.ID); runtimeErr != "" {
-		writeError(w, http.StatusServiceUnavailable, runtimeErr)
-		return
-	}
+	restoreID := ""
 	if payload.RestoreData {
 		if deployment.SnapshotID == "" {
 			writeError(w, http.StatusConflict, "this deployment has no pre-deploy data snapshot")
 			return
 		}
-		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Minute)
-		_, restoreErr := s.agent.RestoreSnapshot(ctx, app.ID, deployment.SnapshotID)
-		cancel()
-		if restoreErr != nil {
-			writeError(w, http.StatusUnprocessableEntity, restoreErr.Error())
-			return
-		}
+		restoreID = deployment.SnapshotID
 	}
+	originalRelease := app.ActiveReleaseID
 	if _, err := s.store.ActivateRelease(app.ID, deployment.PreviousReleaseID); err != nil {
 		handleStoreError(w, err)
 		return
 	}
-	if wasRunning {
-		if _, err := s.store.SetDesiredState(app.ID, "running"); err != nil {
-			handleStoreError(w, err)
-			return
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	defer cancel()
+	job, queueErr := s.ReconcileRuntime(ctx, app.ID, restoreID)
+	if queueErr != nil {
+		if originalRelease != "" {
+			_, _ = s.store.ActivateRelease(app.ID, originalRelease)
 		}
-		if runtimeErr := s.reconcileAfterMutation(app.ID); runtimeErr != "" {
-			writeError(w, http.StatusServiceUnavailable, runtimeErr)
-			return
-		}
+		writeError(w, http.StatusServiceUnavailable, queueErr.Error())
+		return
 	}
-	message := "release rolled back"
+	message := "release rollback queued"
 	if payload.RestoreData {
-		message += " with pre-deploy data snapshot"
+		message += " with pre-deploy data restore"
 	}
-	_, _ = s.store.RecordDeployment(store.DeploymentInput{ApplicationID: app.ID, Action: "rollback", Status: "success", ReleaseID: deployment.PreviousReleaseID, PreviousReleaseID: deployment.ReleaseID, SnapshotID: deployment.SnapshotID, Message: message})
+	_, _ = s.store.RecordDeployment(store.DeploymentInput{ApplicationID: app.ID, Action: "rollback", Status: "queued", ReleaseID: deployment.PreviousReleaseID, PreviousReleaseID: deployment.ReleaseID, SnapshotID: deployment.SnapshotID, Message: message + "; job " + job.ID})
 	updated, _ := s.store.ApplicationByID(app.ID)
-	writeJSON(w, http.StatusOK, map[string]any{"application": updated, "message": message})
+	writeJSON(w, http.StatusAccepted, map[string]any{"application": updated, "job": job, "message": message})
 }
 
 func (s *Server) cleanupRuntime(w http.ResponseWriter, r *http.Request, _ store.User) {
@@ -167,14 +183,14 @@ func (s *Server) cleanupRuntime(w http.ResponseWriter, r *http.Request, _ store.
 		s.internalError(w, err)
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Minute)
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
-	report, err := s.agent.Cleanup(ctx, knownImages)
+	job, err := s.microflower.Cleanup(ctx, knownImages)
 	if err != nil {
 		writeError(w, http.StatusServiceUnavailable, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"cleanup": report})
+	writeJSON(w, http.StatusAccepted, map[string]any{"job": job})
 }
 
 type clonePayload struct {
@@ -230,6 +246,13 @@ func (s *Server) cloneApplication(w http.ResponseWriter, r *http.Request, _ stor
 		input := store.ReleaseInput{Version: release.Version, ImageRef: release.ImageRef, Digest: release.Digest, Notes: "cloned from " + source.Name}
 		if release.Kind == "static" {
 			artifact, err := s.cloneStaticArtifact(source.ID, clone.ID, release.ArtifactPath)
+			if err != nil {
+				s.internalError(w, err)
+				return
+			}
+			input.ArtifactPath = artifact
+		} else if release.Kind == "container" && release.ArtifactPath != "" {
+			artifact, err := s.cloneContainerArtifact(source.ID, clone.ID, release.ArtifactPath)
 			if err != nil {
 				s.internalError(w, err)
 				return
@@ -310,4 +333,46 @@ func copyDirectory(source, destination string) error {
 		closeErr := errors.Join(in.Close(), out.Close())
 		return errors.Join(copyErr, closeErr)
 	})
+}
+func (s *Server) cloneContainerArtifact(sourceApplicationID, destinationApplicationID, sourceArchive string) (string, error) {
+	sourceBase := filepath.Clean(filepath.Join(s.config.ReleaseDir, sourceApplicationID))
+	sourceArchive = filepath.Clean(sourceArchive)
+	rel, err := filepath.Rel(sourceBase, sourceArchive)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) || filepath.IsAbs(rel) {
+		return "", errors.New("container source artifact is outside its application release directory")
+	}
+	info, err := os.Stat(sourceArchive)
+	if err != nil {
+		return "", err
+	}
+	if !info.Mode().IsRegular() {
+		return "", errors.New("container source artifact is not a regular file")
+	}
+	token, err := randomToken(10)
+	if err != nil {
+		return "", err
+	}
+	destinationRoot := filepath.Join(s.config.ReleaseDir, destinationApplicationID, "clone-"+token)
+	if err := os.MkdirAll(destinationRoot, 0o700); err != nil {
+		return "", err
+	}
+	destination := filepath.Join(destinationRoot, "source.zip")
+	in, err := os.Open(sourceArchive)
+	if err != nil {
+		_ = os.RemoveAll(destinationRoot)
+		return "", err
+	}
+	out, err := os.OpenFile(destination, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		in.Close()
+		_ = os.RemoveAll(destinationRoot)
+		return "", err
+	}
+	_, copyErr := io.Copy(out, in)
+	closeErr := errors.Join(in.Close(), out.Close())
+	if copyErr != nil || closeErr != nil {
+		_ = os.RemoveAll(destinationRoot)
+		return "", errors.Join(copyErr, closeErr)
+	}
+	return destination, nil
 }

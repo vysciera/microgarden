@@ -31,7 +31,7 @@ import (
 var embeddedFrontend embed.FS
 
 var (
-	version = "1.0.0"
+	version = "1.3.0"
 	commit  = "unknown"
 )
 
@@ -102,7 +102,7 @@ func main() {
 	siteAddress := strings.TrimSpace(os.Getenv("SITE_ADDRESS"))
 	secret := os.Getenv("SESSION_SECRET")
 	setupToken := os.Getenv("SETUP_TOKEN")
-	agentSocket := env("AGENT_SOCKET", "/run/microgarden/agent.sock")
+	microflowerSocket := env("MICROFLOWER_SOCKET", "/run/microflower/microflower.sock")
 	envKeyFile := env("ENV_KEY_FILE", "/run/secrets/env_key")
 	cookieSecure := boolEnv("COOKIE_SECURE", production)
 
@@ -164,9 +164,9 @@ func main() {
 	if err != nil {
 		fatal(logger, "load embedded frontend: "+err.Error())
 	}
-	server := httpapi.New(httpapi.Config{SetupToken: setupToken, AppEnv: appEnv, DataDir: dataDir, ReleaseDir: releaseDir, BaseURL: baseURL, SiteAddress: siteAddress, Logger: logger, StaticFS: staticFS, Version: version, Commit: commit, AgentSocket: agentSocket, SecretBox: box}, st, sessions)
+	server := httpapi.New(httpapi.Config{SetupToken: setupToken, AppEnv: appEnv, DataDir: dataDir, ReleaseDir: releaseDir, BaseURL: baseURL, SiteAddress: siteAddress, Logger: logger, StaticFS: staticFS, Version: version, Commit: commit, MicroflowerSocket: microflowerSocket, SecretBox: box}, st, sessions)
 
-	httpServer := &http.Server{Addr: addr, Handler: server.Handler(), ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: 120 * time.Second, MaxHeaderBytes: 1 << 20}
+	httpServer := &http.Server{Addr: addr, Handler: server.Handler(), ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 10 * time.Minute, WriteTimeout: 20 * time.Minute, IdleTimeout: 120 * time.Second, MaxHeaderBytes: 1 << 20}
 	ctx, cancelBackups := context.WithCancel(context.Background())
 	defer cancelBackups()
 	backupInterval := durationEnv("BACKUP_INTERVAL", 24*time.Hour)
@@ -208,16 +208,17 @@ func main() {
 
 func automaticRuntimeReconcile(ctx context.Context, logger *slog.Logger, server *httpapi.Server, interval time.Duration) {
 	reconcile := func() {
-		reconcileCtx, cancel := context.WithTimeout(ctx, 10*time.Minute)
+		reconcileCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
-		result, err := server.ReconcileRuntime(reconcileCtx)
+		if err := server.HarvestJobResults(reconcileCtx); err != nil {
+			logger.Debug("runtime job harvest unavailable", "error", err)
+		}
+		job, err := server.ReconcileRuntime(reconcileCtx, "", "")
 		if err != nil {
 			logger.Debug("runtime reconciliation unavailable", "error", err)
 			return
 		}
-		if result.RouteError != "" {
-			logger.Warn("runtime reconciled with routing error", "error", result.RouteError)
-		}
+		logger.Debug("runtime reconciliation queued", "job", job.ID)
 	}
 	reconcile()
 	ticker := time.NewTicker(interval)

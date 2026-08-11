@@ -170,6 +170,17 @@ func extractStaticArchive(archivePath, destination string) error {
 			return errors.New("static release expands beyond the allowed size")
 		}
 	}
+	if err := filepath.Walk(cleanDestination, func(path string, info os.FileInfo, err error) error {
+		if err != nil {
+			return err
+		}
+		if info.IsDir() {
+			return os.Chmod(path, 0o755)
+		}
+		return os.Chmod(path, 0o644)
+	}); err != nil {
+		return err
+	}
 	if !foundIndex {
 		return errors.New("static release must contain index.html at the ZIP root")
 	}
@@ -184,17 +195,17 @@ func randomToken(bytesCount int) (string, error) {
 	return hex.EncodeToString(value), nil
 }
 
-func (s *Server) removeStaticReleaseArtifact(applicationID, artifactPath string) error {
+func (s *Server) removeReleaseArtifact(applicationID, artifactPath string) error {
 	base := filepath.Clean(filepath.Join(s.config.ReleaseDir, applicationID))
 	site := filepath.Clean(artifactPath)
 	rel, err := filepath.Rel(base, site)
 	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) || filepath.IsAbs(rel) {
-		return errors.New("refusing to remove static artifact outside application release directory")
+		return errors.New("refusing to remove release artifact outside application release directory")
 	}
 	root := filepath.Dir(site)
 	relRoot, err := filepath.Rel(base, root)
 	if err != nil || relRoot == "." || relRoot == ".." || strings.HasPrefix(relRoot, ".."+string(os.PathSeparator)) || filepath.IsAbs(relRoot) {
-		return errors.New("refusing to remove static release root outside application release directory")
+		return errors.New("refusing to remove release root outside application release directory")
 	}
 	return os.RemoveAll(root)
 }

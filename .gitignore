@@ -18,8 +18,7 @@ data/*
 # Docker Desktop local runtime data
 .microgarden-local/
 
-# Runtime registry credentials
-secrets/ghcr_token
+# Control-plane secret encryption key
 secrets/env_key
 !secrets/.gitkeep
 !backend/cmd/server/webdist/him.png

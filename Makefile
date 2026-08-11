@@ -1,4 +1,4 @@
-.PHONY: install frontend-lock dev dev-runtime dev-backend dev-frontend dev-agent check test build binary clean init-local compose-config compose-up compose-down deploy backup health verify-backup restore-backup
+.PHONY: install frontend-lock dev dev-runtime dev-backend dev-frontend check test build binary clean init-local compose-config compose-up compose-down deploy backup health verify-backup restore-backup
 
 install:
 	cd frontend && if [ -f package-lock.json ]; then npm ci --no-audit --no-fund; else npm install --no-audit --no-fund; fi
@@ -19,7 +19,9 @@ dev:
 	cd frontend && npm run dev
 
 dev-runtime:
-	docker compose -f compose.yaml -f compose.dev.yaml up -d --build
+	@test -S "$${MICROFLOWER_RUN_DIR:-/run/microflower}/microflower.sock" || (echo 'start Microflower first and set MICROFLOWER_RUN_DIR if its socket is not under /run/microflower' >&2; exit 1)
+	@docker network inspect microgarden-proxy >/dev/null 2>&1 || docker network create microgarden-proxy >/dev/null
+	APP_IMAGE=microgarden:dev docker compose -f compose.yaml -f compose.dev.yaml up -d --build app
 	cd frontend && VITE_BACKEND_TARGET=http://127.0.0.1:8080 npm run dev
 
 dev-backend:
@@ -27,9 +29,6 @@ dev-backend:
 
 dev-frontend:
 	cd frontend && npm run dev
-
-dev-agent:
-	cd backend && $(MAKE) run-agent
 
 check:
 	cd frontend && npm run check
@@ -56,29 +55,30 @@ init-local:
 	./ops/init-local.sh
 
 compose-config:
-	docker compose config --quiet
+	APP_IMAGE="$${APP_IMAGE:-microgarden:dev}" docker compose config --quiet
 
 compose-up:
-	docker compose -f compose.yaml -f compose.dev.yaml up -d --build
+	@docker network inspect microgarden-proxy >/dev/null 2>&1 || docker network create microgarden-proxy >/dev/null
+	APP_IMAGE="$${APP_IMAGE:-microgarden:dev}" docker compose -f compose.yaml -f compose.dev.yaml up -d --build app
 
 compose-down:
-	docker compose down
+	APP_IMAGE="$${APP_IMAGE:-microgarden:dev}" docker compose down
 
 deploy:
-	./deploy.sh
+	sudo ./deploy.sh
 
 backup:
-	./ops/backup.sh
+	sudo ./ops/backup.sh
 
 health:
 	./ops/check-production.sh
 
 verify-backup:
-	@test -n "$(PATH)" || (echo 'usage: make verify-backup PATH=/app/data/backups/microgarden-...' >&2; exit 2)
-	docker compose exec -T app microgarden verify-backup "$(PATH)"
+	@test -n "$(PATH)" || (echo 'usage: make verify-backup PATH=/srv/microgarden/control/backups/microgarden-...' >&2; exit 2)
+	docker exec microgarden microgarden verify-backup "$(PATH)"
 
 restore-backup:
-	@test -n "$(PATH)" || (echo 'usage: make restore-backup PATH=/app/data/backups/microgarden-...' >&2; exit 2)
-	docker compose stop app
-	docker compose run --rm --no-deps app restore-backup "$(PATH)"
-	docker compose start app
+	@test -n "$(PATH)" || (echo 'usage: make restore-backup PATH=/srv/microgarden/control/backups/microgarden-...' >&2; exit 2)
+	docker stop microgarden
+	docker run --rm --volumes-from microgarden --entrypoint microgarden "$${APP_IMAGE}" restore-backup "$(PATH)"
+	docker start microgarden
